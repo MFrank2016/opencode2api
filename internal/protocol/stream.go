@@ -370,6 +370,9 @@ type streamToolRenamer struct {
 	// argBlocks tracks Anthropic blocks and Responses items whose argument
 	// document is buffered for rewriting, keyed the same way as droppedBlocks.
 	argBlocks map[string]*streamArgState
+	// choices records, per Chat choice, whether any call survived or was
+	// withheld, so a finish frame can demote a tool_calls stop with no call.
+	choices map[string]*streamChoiceState
 	// before holds complete SSE events to emit ahead of the current line, used
 	// when a buffered argument document is flushed just before its block ends.
 	before [][]byte
@@ -380,6 +383,28 @@ type streamToolRenamer struct {
 type streamArgState struct {
 	pairs  []ArgRename
 	buffer strings.Builder
+}
+
+// streamChoiceState records whether a Chat choice kept or withheld any tool
+// call across every frame of the stream.
+type streamChoiceState struct {
+	kept    bool
+	dropped bool
+}
+
+// choiceState returns the per-choice call bookkeeping, creating it on first
+// sight.
+func (renamer *streamToolRenamer) choiceState(index any) *streamChoiceState {
+	if renamer.choices == nil {
+		renamer.choices = map[string]*streamChoiceState{}
+	}
+	key := fmt.Sprint(index)
+	state := renamer.choices[key]
+	if state == nil {
+		state = &streamChoiceState{}
+		renamer.choices[key] = state
+	}
+	return state
 }
 
 // argBlock returns the buffered-argument state for a block or item key.
@@ -764,6 +789,7 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 			}
 		}
 		if renamer.renames.HasFilter() {
+			choiceCalls := renamer.choiceState(choiceIndex)
 			for _, container := range []string{"delta", "message"} {
 				message, _ := choice[container].(map[string]any)
 				if message == nil {
@@ -777,6 +803,7 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 						state := renamer.tools[key]
 						function, _ := call["function"].(map[string]any)
 						if state != nil && state.dropped {
+							choiceCalls.dropped = true
 							changed = true
 							continue
 						}
@@ -784,9 +811,11 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 							if state != nil {
 								state.dropped = true
 							}
+							choiceCalls.dropped = true
 							changed = true
 							continue
 						}
+						choiceCalls.kept = true
 						kept = append(kept, rawCall)
 					}
 					if len(kept) == 0 {
@@ -797,10 +826,20 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 				}
 				if function, ok := message["function_call"].(map[string]any); ok {
 					if renamer.renames.ShouldDrop(jsonutil.StringAt(function, "name")) {
+						choiceCalls.dropped = true
 						delete(message, "function_call")
 						changed = true
+					} else {
+						choiceCalls.kept = true
 					}
 				}
+			}
+		}
+		if finished && finishReason == "tool_calls" {
+			choiceCalls := renamer.choiceState(choiceIndex)
+			if choiceCalls.dropped && !choiceCalls.kept {
+				choice["finish_reason"] = "stop"
+				changed = true
 			}
 		}
 		if finished {

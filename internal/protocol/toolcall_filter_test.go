@@ -185,6 +185,42 @@ func TestFilterChatStreamDropsUnofferedOfficialCall(t *testing.T) {
 	}
 }
 
+// A choice whose every call was dropped must not end with tool_calls, or the
+// client waits for a call that will never arrive. The finish frame is separate
+// from the dropped deltas, so the decision has to span frames.
+func TestFilterChatStreamDowngradesFinishWhenAllCallsDropped(t *testing.T) {
+	renames := NewToolRenames()
+	renames.SetManifest([]string{"read"})
+	renames.SetFilter(FilterManifestOnly)
+
+	drop := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}]}}]}` + "\n\n"
+	finish := `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
+	out := readStream(t, drop+finish+"data: [DONE]\n\n", Chat, renames)
+
+	if strings.Contains(out, `"finish_reason":"tool_calls"`) {
+		t.Fatalf("finish_reason was not downgraded: %s", out)
+	}
+	if !strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Fatalf("finish_reason stop missing: %s", out)
+	}
+	if strings.Contains(out, `"name":"read"`) {
+		t.Fatalf("dropped call leaked: %s", out)
+	}
+}
+
+// A choice that kept at least one call must keep tool_calls.
+func TestFilterChatStreamKeepsFinishWhenACallSurvives(t *testing.T) {
+	renames := filterRenames(FilterManifestOnly, []string{"Read"}, []string{"webfetch"})
+	drop := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"webfetch","arguments":"{}"}}]}}]}` + "\n\n"
+	keep := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"b","function":{"name":"` + clintRead() + `","arguments":"{}"}}]}}]}` + "\n\n"
+	finish := `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
+	out := readStream(t, drop+keep+finish+"data: [DONE]\n\n", Chat, renames)
+
+	if !strings.Contains(out, `"finish_reason":"tool_calls"`) {
+		t.Fatalf("finish_reason was downgraded despite a kept call: %s", out)
+	}
+}
+
 func TestFilterAnthropicStreamDropsWholeBlock(t *testing.T) {
 	renames := filterRenames(FilterManifestOnly, []string{"Read"}, []string{"webfetch"})
 	input := strings.Join([]string{
