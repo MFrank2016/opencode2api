@@ -6,8 +6,41 @@ import (
 	wire "opencode2api/internal/protocol"
 )
 
+// responsesTool maps a literal entry for readability in the tables below.
 func responsesTool(entry map[string]any) map[string]any {
 	return entry
+}
+
+func candidatesContain(names []string, want string) bool {
+	for _, name := range names {
+		if name == want {
+			return true
+		}
+	}
+	return false
+}
+
+// The official 2.x switch tool is execute, and Codex names the patch tool
+// apply_patch and the agent namespace tool spawn_agent; the candidate table has
+// to cover those spellings so a declared equivalent binds.
+func TestOfficialToolCandidatesCoverClientSpellings(t *testing.T) {
+	cases := []struct {
+		official string
+		want     string
+	}{
+		{"execute", "Bash"},
+		{"bash", "Bash"},
+		{"shell", "Bash"},
+		{"patch", "apply_patch"},
+		{"patch", "Patch"},
+		{"subagent", "spawn_agent"},
+		{"subagent", "Agent"},
+	}
+	for _, tc := range cases {
+		if !candidatesContain(OfficialToolCandidates(tc.official), tc.want) {
+			t.Fatalf("OfficialToolCandidates(%q) = %v, want %q", tc.official, OfficialToolCandidates(tc.official), tc.want)
+		}
+	}
 }
 
 func shapedResponses(t *testing.T, tools ...map[string]any) *wire.ToolRenames {

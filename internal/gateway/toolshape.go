@@ -90,7 +90,7 @@ func officialToolNames(v1 bool) []string {
 // OfficialToolCandidates returns client tool names equivalent to an official name.
 func OfficialToolCandidates(officialName string) []string {
 	switch strings.ToLower(officialName) {
-	case "bash", "shell":
+	case "bash", "shell", "execute":
 		return []string{"Bash"}
 	case "edit":
 		return []string{"Edit"}
@@ -105,7 +105,7 @@ func OfficialToolCandidates(officialName string) []string {
 	case "skill":
 		return []string{"Skill"}
 	case "subagent", "task":
-		return []string{"Agent", "Task", "Subagent"}
+		return []string{"Agent", "Task", "Subagent", "spawn_agent"}
 	case "todowrite":
 		return []string{"TodoWrite"}
 	case "webfetch":
