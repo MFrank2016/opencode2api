@@ -722,12 +722,39 @@ func renameToolInMap(payload map[string]any, protocol Protocol, renames *ToolRen
 		if !ok {
 			return false
 		}
-		client, changed := renames.Resolve(name)
-		if !changed {
-			return false
+		pairs := renames.argRenamesFor(name)
+		changed := false
+		if client, renamed := renames.Resolve(name); renamed {
+			container["name"] = client
+			changed = true
 		}
-		container["name"] = client
-		return true
+		if len(pairs) > 0 {
+			switch protocol {
+			case Chat:
+				if arguments, ok := container["arguments"].(string); ok {
+					if remapped := RemapArgsJSON(arguments, pairs); remapped != arguments {
+						container["arguments"] = remapped
+						changed = true
+					}
+				}
+			case Responses:
+				for _, key := range []string{"arguments", "input"} {
+					arguments, ok := container[key].(string)
+					if !ok {
+						continue
+					}
+					if remapped := RemapArgsJSON(arguments, pairs); remapped != arguments {
+						container[key] = remapped
+						changed = true
+					}
+				}
+			case Anthropic:
+				if input, ok := container["input"].(map[string]any); ok && RemapArgs(input, pairs) {
+					changed = true
+				}
+			}
+		}
+		return changed
 	}
 	renameItem := func(item map[string]any) bool {
 		switch jsonutil.StringAt(item, "type") {

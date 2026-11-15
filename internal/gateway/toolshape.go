@@ -226,6 +226,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		}
 	}
 	declaredNames := make([]string, 0, len(items))
+	clientSchemas := map[string]map[string]bool{}
 	for _, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -233,6 +234,9 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		}
 		if name, ok := renamableToolName(protocol, entry); ok {
 			declaredNames = append(declaredNames, name)
+			if props := toolPropertySet(protocol, entry); len(props) > 0 {
+				clientSchemas[name] = props
+			}
 		}
 	}
 	if protocol == wire.Chat || protocol == wire.Responses {
@@ -242,6 +246,9 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 				if ok {
 					if name := jsonutil.StringAt(entry, "name"); name != "" {
 						declaredNames = append(declaredNames, name)
+						if props := parametersPropertySet(jsonutil.MapAt(entry, "parameters")); len(props) > 0 {
+							clientSchemas[name] = props
+						}
 					}
 				}
 			}
@@ -270,6 +277,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	payload["tools"] = shaped
 	officialNames := officialToolNames(v1)
 	bindOfficialToolAliases(renames, declaredNames, officialNames)
+	bindOfficialArgRenames(renames, officialNames, clientSchemas)
 	renames.SetDeclared(declaredNames)
 	renames.SetManifest(officialNames)
 	declared := make(map[string]string, len(declaredNames))
@@ -285,6 +293,20 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 
 func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialNames []string) {
 	for _, official := range officialNames {
+		// A client that declares the official spelling verbatim is already the
+		// tool the model calls; bind it without a rename-candidate guess.
+		for _, declared := range declaredNames {
+			if _, exists := renames.Wire(declared); !exists {
+				continue
+			}
+			if strings.EqualFold(declared, official) {
+				renames.BindOfficial(official, declared)
+				break
+			}
+		}
+		if _, exists := renames.Official(official); exists {
+			continue
+		}
 		candidates := OfficialToolCandidates(official)
 		for _, declared := range declaredNames {
 			if _, exists := renames.Wire(declared); !exists {
@@ -303,6 +325,92 @@ func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialN
 	}
 }
 
+// toolPropertySet returns the parameter names a declared tool's schema lists,
+// or nil when the tool carries no usable object schema.
+func toolPropertySet(protocol wire.Protocol, entry map[string]any) map[string]bool {
+	switch protocol {
+	case wire.Chat:
+		return parametersPropertySet(jsonutil.MapAt(entry, "function", "parameters"))
+	case wire.Anthropic:
+		parameters, _ := entry["input_schema"].(map[string]any)
+		return parametersPropertySet(parameters)
+	default:
+		if parameters := jsonutil.MapAt(entry, "parameters"); len(parameters) > 0 {
+			return parametersPropertySet(parameters)
+		}
+		return parametersPropertySet(jsonutil.MapAt(entry, "function", "parameters"))
+	}
+}
+
+func parametersPropertySet(parameters map[string]any) map[string]bool {
+	properties := jsonutil.MapAt(parameters, "properties")
+	if len(properties) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(properties))
+	for key := range properties {
+		set[key] = true
+	}
+	return set
+}
+
+// bindOfficialArgRenames records, for every official name bound to a declared
+// client tool, the argument-key rewrites that client schema requires. A rename
+// is added only when the client declares the target key and not the upstream
+// one, so a schema that already matches is never touched.
+func bindOfficialArgRenames(renames *wire.ToolRenames, officialNames []string, schemas map[string]map[string]bool) {
+	for _, official := range officialNames {
+		client, ok := renames.Official(official)
+		if !ok {
+			continue
+		}
+		props := schemas[client]
+		if len(props) == 0 {
+			continue
+		}
+		if pairs := officialArgRenames(official, props); len(pairs) > 0 {
+			renames.SetArgRenames(official, pairs)
+		}
+	}
+}
+
+// officialArgRenames returns the argument-key rewrites one official tool needs
+// to satisfy a client schema. The table covers the official spellings whose
+// names differ from the widely used client spellings (Claude Code, Codex) and
+// the official-only keys the caller has no slot for.
+func officialArgRenames(official string, props map[string]bool) []wire.ArgRename {
+	var pairs []wire.ArgRename
+	rename := func(from, to string) {
+		if from == "" || to == "" || from == to {
+			return
+		}
+		if props[to] && !props[from] {
+			pairs = append(pairs, wire.ArgRename{From: from, To: to})
+		}
+	}
+	drop := func(from string) {
+		if from != "" && !props[from] {
+			pairs = append(pairs, wire.ArgRename{From: from, Drop: true})
+		}
+	}
+	switch strings.ToLower(official) {
+	case "read", "write":
+		rename("path", "file_path")
+		rename("filePath", "file_path")
+	case "edit":
+		rename("path", "file_path")
+		rename("filePath", "file_path")
+		rename("oldString", "old_string")
+		rename("newString", "new_string")
+		rename("replaceAll", "replace_all")
+	case "shell", "bash":
+		drop("workdir")
+	case "patch":
+		rename("patchText", "input")
+	}
+	return pairs
+}
+
 // applyToolCallFilter wires the configured reply-side filter into one shaped
 // request's renames.
 func (g *Gateway) applyToolCallFilter(renames *wire.ToolRenames) {
@@ -310,6 +418,17 @@ func (g *Gateway) applyToolCallFilter(renames *wire.ToolRenames) {
 		return
 	}
 	renames.SetFilter(wire.ParseToolCallFilter(g.cfg.Performance.ToolCallFilter))
+}
+
+// applyToolArgRemap keeps or drops the schema-gated argument rewrites one
+// shaped request recorded, per performance.tool_arg_remap.
+func (g *Gateway) applyToolArgRemap(renames *wire.ToolRenames) {
+	if renames == nil {
+		return
+	}
+	if !g.cfg.Performance.ToolArgRemap {
+		renames.ClearArgRenames()
+	}
 }
 
 func officialToolNameSet(v1 bool) map[string]bool {

@@ -525,6 +525,7 @@ func (g *Gateway) doAnonymousUpstream(ctx context.Context, route models.Route, b
 	toolRenames := make([]*wire.ToolRenames, len(upstreams))
 	for i, baseURL := range upstreams {
 		preparedBodies[i], toolRenames[i] = prepareAnonymousBody(rawBody, protocol, models.IsV1Upstream(baseURL))
+		g.applyToolArgRemap(toolRenames[i])
 		g.applyToolCallFilter(toolRenames[i])
 	}
 	for proxies < limit {
@@ -1033,6 +1034,7 @@ func (g *Gateway) shapeKeyBody(body []byte, route models.Route, tier config.Tier
 		baseURL = g.cfg.Upstream.Go
 	}
 	shaped, renames := prepareAnonymousBody(body, route.ProtocolFor(tier), models.IsV1Upstream(baseURL))
+	g.applyToolArgRemap(renames)
 	g.applyToolCallFilter(renames)
 	return shaped, renames, !bytes.Equal(shaped, body)
 }

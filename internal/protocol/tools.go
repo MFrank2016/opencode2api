@@ -3,6 +3,7 @@ package protocol
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -67,6 +68,19 @@ type ToolRenames struct {
 	manifest map[string]bool
 	declared map[string]bool
 	filter   ToolCallFilter
+	// argRenames maps an official tool name to the argument-key renames the
+	// declared client tool needs. It is keyed by the official name the model
+	// calls, never by wire or client name.
+	argRenames map[string][]ArgRename
+}
+
+// ArgRename is one response-side argument-key rewrite for a tool whose upstream
+// spelling differs from the schema the caller declared. Drop removes the key
+// because the client tool has no equivalent parameter.
+type ArgRename struct {
+	From string
+	To   string
+	Drop bool
 }
 
 // NewToolRenames returns an empty rename set.
@@ -86,11 +100,12 @@ func (r *ToolRenames) Empty() bool {
 }
 
 // Active reports whether the response side must touch this body: either a
-// client tool was renamed or a reply-side filter is enabled. Unlike Empty it
-// stays true for a shaped request whose caller declared no tools, because the
-// manifest filter must still drop unrunnable official calls.
+// client tool was renamed, an argument rewrite is recorded, or a reply-side
+// filter is enabled. Unlike Empty it stays true for a shaped request whose
+// caller declared no tools, because the manifest filter must still drop
+// unrunnable official calls.
 func (r *ToolRenames) Active() bool {
-	return r != nil && (len(r.toWire) > 0 || r.filter != FilterOff)
+	return r != nil && (len(r.toWire) > 0 || len(r.argRenames) > 0 || r.filter != FilterOff)
 }
 
 // HasFilter reports whether reply-side tool-call filtering is enabled.
@@ -130,6 +145,109 @@ func (r *ToolRenames) SetFilter(filter ToolCallFilter) {
 		return
 	}
 	r.filter = filter
+}
+
+// SetArgRenames records the argument-key renames one official tool needs on the
+// response side. The pairs are keyed by the official name, the spelling the
+// model calls; a later call replaces an earlier one.
+func (r *ToolRenames) SetArgRenames(official string, pairs []ArgRename) {
+	if r == nil || official == "" || len(pairs) == 0 {
+		return
+	}
+	if r.argRenames == nil {
+		r.argRenames = map[string][]ArgRename{}
+	}
+	r.argRenames[official] = pairs
+}
+
+// ArgRenames returns the argument-key renames recorded for an official name.
+func (r *ToolRenames) ArgRenames(official string) []ArgRename {
+	if r == nil || official == "" {
+		return nil
+	}
+	return r.argRenames[official]
+}
+
+// ClearArgRenames drops every recorded argument rewrite.
+func (r *ToolRenames) ClearArgRenames() {
+	if r == nil {
+		return
+	}
+	r.argRenames = nil
+}
+
+// argRenamesFor returns the argument-key renames for a tool name the upstream
+// reported. The name is matched first as the official spelling the model calls,
+// then as the wire or client name it resolves to, so a call reported either way
+// is rewritten.
+func (r *ToolRenames) argRenamesFor(name string) []ArgRename {
+	if r == nil || name == "" || len(r.argRenames) == 0 {
+		return nil
+	}
+	if pairs, ok := r.argRenames[name]; ok {
+		return pairs
+	}
+	if _, ok := r.official[name]; ok {
+		return r.argRenames[name]
+	}
+	client, _ := r.Resolve(name)
+	for official, bound := range r.official {
+		if bound == client {
+			if pairs, ok := r.argRenames[official]; ok {
+				return pairs
+			}
+		}
+	}
+	return nil
+}
+
+// RemapArgs applies argument-key renames to one decoded argument object and
+// reports whether anything changed. A key the client already declared is never
+// overwritten: the client's own spelling wins over a stale official duplicate.
+func RemapArgs(args map[string]any, pairs []ArgRename) bool {
+	if len(args) == 0 || len(pairs) == 0 {
+		return false
+	}
+	changed := false
+	for _, pair := range pairs {
+		if pair.From == "" || pair.From == pair.To {
+			continue
+		}
+		value, exists := args[pair.From]
+		if !exists {
+			continue
+		}
+		delete(args, pair.From)
+		changed = true
+		if pair.Drop || pair.To == "" {
+			continue
+		}
+		if _, taken := args[pair.To]; !taken {
+			args[pair.To] = value
+		}
+	}
+	return changed
+}
+
+// RemapArgsJSON applies argument-key renames to a JSON object carried as a
+// string. An empty, non-object or invalid document is returned unchanged,
+// because a partial fragment must never be rewritten on its own.
+func RemapArgsJSON(arguments string, pairs []ArgRename) string {
+	if arguments == "" || len(pairs) == 0 {
+		return arguments
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(arguments), &args); err != nil || args == nil {
+		return arguments
+	}
+	if !RemapArgs(args, pairs) {
+		return arguments
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return arguments
+	}
+	return string(encoded)
 }
 
 // ShouldDrop reports whether a tool name the upstream returned cannot be

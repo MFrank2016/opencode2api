@@ -322,12 +322,18 @@ func (reader *renameStreamReader) rewriteLine(line string) []byte {
 	rewritten := reader.renamer.rewriteFrame(raw)
 	if rewritten == nil {
 		// The whole event was an upstream tool call the caller cannot execute.
-		return nil
+		return reader.renamer.drainBefore()
 	}
+	var out []byte
 	if string(rewritten) == raw {
-		return []byte(line)
+		out = []byte(line)
+	} else {
+		out = []byte("data: " + string(rewritten) + terminator)
 	}
-	return []byte("data: " + string(rewritten) + terminator)
+	if before := reader.renamer.drainBefore(); len(before) > 0 {
+		return append(before, out...)
+	}
+	return out
 }
 
 // streamToolRenameState tracks how one tool call's name was resolved while a
@@ -340,8 +346,13 @@ type streamToolRenameState struct {
 	dropped          bool
 	pending          string
 	pendingArguments strings.Builder
-	callIndex        any
-	choiceIndex      any
+	// argPairs are the argument-key renames for this call, and argBuffer holds
+	// its whole argument document while the call is streamed. Buffering lets a
+	// key split across chunks be rewritten as one JSON object at the end.
+	argPairs    []ArgRename
+	argBuffer   strings.Builder
+	callIndex   any
+	choiceIndex any
 }
 
 // streamToolRenamer rewrites the tool names of one protocol's SSE frames,
@@ -356,6 +367,45 @@ type streamToolRenamer struct {
 	// tool-call start was withheld, so the matching deltas and stop events are
 	// dropped too instead of describing a block the client never saw.
 	droppedBlocks map[string]bool
+	// argBlocks tracks Anthropic blocks and Responses items whose argument
+	// document is buffered for rewriting, keyed the same way as droppedBlocks.
+	argBlocks map[string]*streamArgState
+	// before holds complete SSE events to emit ahead of the current line, used
+	// when a buffered argument document is flushed just before its block ends.
+	before [][]byte
+}
+
+// streamArgState buffers one non-Chat tool call's streamed argument document so
+// it can be rewritten as a whole when the block closes.
+type streamArgState struct {
+	pairs  []ArgRename
+	buffer strings.Builder
+}
+
+// argBlock returns the buffered-argument state for a block or item key.
+func (renamer *streamToolRenamer) argBlock(key string) *streamArgState {
+	if renamer.argBlocks == nil {
+		renamer.argBlocks = map[string]*streamArgState{}
+	}
+	state := renamer.argBlocks[key]
+	if state == nil {
+		state = &streamArgState{}
+		renamer.argBlocks[key] = state
+	}
+	return state
+}
+
+// drainBefore returns the queued events and clears the queue.
+func (renamer *streamToolRenamer) drainBefore() []byte {
+	if len(renamer.before) == 0 {
+		return nil
+	}
+	var out []byte
+	for _, event := range renamer.before {
+		out = append(out, event...)
+	}
+	renamer.before = nil
+	return out
 }
 
 // rewriteFrame rewrites one SSE data payload, which is raw JSON text. Frames
@@ -382,10 +432,170 @@ func (renamer *streamToolRenamer) rewriteNonChatFrame(raw string) []byte {
 			return nil
 		}
 	}
+	if renamer.protocol == Anthropic {
+		if out, handled := renamer.rewriteAnthropicArgs(raw); handled {
+			return out
+		}
+	} else if renamer.protocol == Responses {
+		if out, handled := renamer.rewriteResponsesArgs(raw); handled {
+			return out
+		}
+	}
 	if !mayCarryToolName(body) {
 		return body
 	}
 	return RenameResponseTool(body, renamer.protocol, renamer.renames)
+}
+
+// rewriteAnthropicArgs buffers an Anthropic tool block's input_json_delta
+// fragments and re-emits the rewritten document before content_block_stop. It
+// reports handled when it decided the event's output outright; a start event is
+// not handled so the name rewrite still runs.
+func (renamer *streamToolRenamer) rewriteAnthropicArgs(raw string) ([]byte, bool) {
+	if !strings.Contains(raw, "content_block") {
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, false
+	}
+	key := "idx:" + fmt.Sprint(payload["index"])
+	switch jsonutil.StringAt(payload, "type") {
+	case "content_block_start":
+		block, _ := payload["content_block"].(map[string]any)
+		if block == nil || jsonutil.StringAt(block, "type") != "tool_use" {
+			return nil, false
+		}
+		if pairs := renamer.renames.argRenamesFor(jsonutil.StringAt(block, "name")); len(pairs) > 0 {
+			renamer.argBlock(key).pairs = pairs
+		}
+		return nil, false
+	case "content_block_delta":
+		state := renamer.argBlocks[key]
+		if state == nil || len(state.pairs) == 0 {
+			return nil, false
+		}
+		delta, _ := payload["delta"].(map[string]any)
+		if jsonutil.StringAt(delta, "type") != "input_json_delta" {
+			return nil, false
+		}
+		if fragment, ok := delta["partial_json"].(string); ok {
+			state.buffer.WriteString(fragment)
+			return nil, true
+		}
+		return nil, false
+	case "content_block_stop":
+		state := renamer.argBlocks[key]
+		if state == nil || len(state.pairs) == 0 {
+			return nil, false
+		}
+		delete(renamer.argBlocks, key)
+		if state.buffer.Len() == 0 {
+			return nil, false
+		}
+		event := map[string]any{
+			"type":  "content_block_delta",
+			"index": payload["index"],
+			"delta": map[string]any{
+				"type":         "input_json_delta",
+				"partial_json": RemapArgsJSON(state.buffer.String(), state.pairs),
+			},
+		}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			return nil, false
+		}
+		block := append([]byte("event: content_block_delta\ndata: "), encoded...)
+		renamer.before = append(renamer.before, append(block, '\n', '\n'))
+		return nil, false
+	}
+	return nil, false
+}
+
+// rewriteResponsesArgs buffers a Responses function call's argument deltas and
+// re-emits the rewritten document just before the done event, which is itself
+// rewritten. It reports handled when it produced the event's output.
+func (renamer *streamToolRenamer) rewriteResponsesArgs(raw string) ([]byte, bool) {
+	if !strings.Contains(raw, "output_item") && !strings.Contains(raw, "function_call_arguments") {
+		return nil, false
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return nil, false
+	}
+	switch jsonutil.StringAt(payload, "type") {
+	case "response.output_item.added":
+		item, _ := payload["item"].(map[string]any)
+		if item == nil {
+			return nil, false
+		}
+		switch jsonutil.StringAt(item, "type") {
+		case "function_call", "custom_tool_call":
+			if pairs := renamer.renames.argRenamesFor(jsonutil.StringAt(item, "name")); len(pairs) > 0 {
+				renamer.argBlock(responseItemKey(payload, item)).pairs = pairs
+			}
+		}
+		return nil, false
+	case "response.function_call_arguments.delta":
+		key := responseItemKey(payload, nil)
+		state := renamer.argBlocks[key]
+		if state == nil || len(state.pairs) == 0 {
+			return nil, false
+		}
+		if fragment, ok := payload["delta"].(string); ok {
+			state.buffer.WriteString(fragment)
+			return nil, true
+		}
+		return nil, false
+	case "response.function_call_arguments.done":
+		key := responseItemKey(payload, nil)
+		state := renamer.argBlocks[key]
+		if state == nil || len(state.pairs) == 0 {
+			return nil, false
+		}
+		arguments, _ := payload["arguments"].(string)
+		if state.buffer.Len() > 0 {
+			event := map[string]any{
+				"type":         "response.function_call_arguments.delta",
+				"item_id":      payload["item_id"],
+				"output_index": payload["output_index"],
+				"delta":        RemapArgsJSON(state.buffer.String(), state.pairs),
+			}
+			encoded, err := json.Marshal(event)
+			if err == nil {
+				renamer.before = append(renamer.before, append(append([]byte("data: "), encoded...), '\n', '\n'))
+			}
+			state.buffer.Reset()
+		}
+		payload["arguments"] = RemapArgsJSON(arguments, state.pairs)
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, false
+		}
+		return encoded, true
+	case "response.output_item.done":
+		item, _ := payload["item"].(map[string]any)
+		key := responseItemKey(payload, item)
+		state := renamer.argBlocks[key]
+		if state == nil || len(state.pairs) == 0 {
+			return nil, false
+		}
+		delete(renamer.argBlocks, key)
+		if item != nil {
+			if arguments, ok := item["arguments"].(string); ok {
+				item["arguments"] = RemapArgsJSON(arguments, state.pairs)
+			}
+			if input, ok := item["input"].(string); ok {
+				item["input"] = RemapArgsJSON(input, state.pairs)
+			}
+		}
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, false
+		}
+		return encoded, true
+	}
+	return nil, false
 }
 
 // filterNonChatFrame decides whether one Anthropic/Responses event belongs to a
@@ -536,6 +746,21 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 						changed = true
 					}
 				}
+				if state.argPairs == nil && state.decided {
+					state.argPairs = renamer.renames.argRenamesFor(state.pending)
+				}
+				if len(state.argPairs) > 0 {
+					if arguments, ok := function["arguments"].(string); ok {
+						state.argBuffer.WriteString(arguments)
+						delete(function, "arguments")
+						changed = true
+					}
+					if finished && state.argBuffer.Len() > 0 {
+						function["arguments"] = RemapArgsJSON(state.argBuffer.String(), state.argPairs)
+						state.argBuffer.Reset()
+						changed = true
+					}
+				}
 			}
 		}
 		if renamer.renames.HasFilter() {
@@ -648,10 +873,13 @@ func (renamer *streamToolRenamer) pendingCalls(choiceIndex any, skip map[string]
 			continue
 		}
 		state := renamer.tools[key]
-		if state == nil || state.dropped || state.decided || fmt.Sprint(state.choiceIndex) != fmt.Sprint(choiceIndex) {
+		if state == nil || state.dropped || fmt.Sprint(state.choiceIndex) != fmt.Sprint(choiceIndex) {
 			continue
 		}
-		if state.pending == "" && state.pendingArguments.Len() == 0 {
+		if state.pending == "" && state.pendingArguments.Len() == 0 && state.argBuffer.Len() == 0 {
+			continue
+		}
+		if state.decided && state.pendingArguments.Len() == 0 && state.argBuffer.Len() == 0 {
 			continue
 		}
 		calls = append(calls, renamer.pendingCall(state))
@@ -663,11 +891,19 @@ func (renamer *streamToolRenamer) pendingCalls(choiceIndex any, skip map[string]
 // decided.
 func (renamer *streamToolRenamer) pendingCall(state *streamToolRenameState) any {
 	function := map[string]any{}
-	if state.pending != "" {
+	arguments := ""
+	if state.argBuffer.Len() > 0 {
+		arguments = RemapArgsJSON(state.argBuffer.String(), state.argPairs)
+		state.argBuffer.Reset()
+	} else if state.pendingArguments.Len() > 0 {
+		arguments = state.pendingArguments.String()
+		state.pendingArguments.Reset()
+	}
+	if !state.decided && state.pending != "" {
 		function["name"] = state.pending
 	}
-	if state.pendingArguments.Len() > 0 {
-		function["arguments"] = state.pendingArguments.String()
+	if arguments != "" {
+		function["arguments"] = arguments
 	}
 	call := map[string]any{"index": state.callIndex, "function": function}
 	state.decided, state.renamed = true, false
@@ -689,7 +925,13 @@ func (renamer *streamToolRenamer) finish() []byte {
 	byIndex := map[string]*choiceCalls{}
 	for _, key := range renamer.order {
 		state := renamer.tools[key]
-		if state == nil || state.dropped || state.decided || state.pending == "" && state.pendingArguments.Len() == 0 {
+		if state == nil || state.dropped {
+			continue
+		}
+		if state.decided && state.pendingArguments.Len() == 0 && state.argBuffer.Len() == 0 {
+			continue
+		}
+		if state.pending == "" && state.pendingArguments.Len() == 0 && state.argBuffer.Len() == 0 {
 			continue
 		}
 		index := state.choiceIndex

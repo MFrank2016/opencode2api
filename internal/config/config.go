@@ -299,6 +299,11 @@ type PerformanceConfig struct {
 	// tool the caller declared no equivalent for; "unoffered" also drops names
 	// the model invented. Empty is "off".
 	ToolCallFilter string `json:"tool_call_filter"`
+	// ToolArgRemap rewrites the argument keys of an official tool call to the
+	// names the caller's tool schema declares (path → file_path and similar).
+	// Off by default; the rewrite itself is schema-gated, so a schema that
+	// matches is left untouched even when this is on.
+	ToolArgRemap bool `json:"tool_arg_remap"`
 	// FreeTierBlockSeconds is how long an exit the free tier flagged as
 	// abusive stays out of the anonymous cursor. Upstream does not publish
 	// the block duration, so the default is a conservative 15 minutes.
