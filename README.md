@@ -296,29 +296,29 @@ See [config.example.json](config.example.json) for a complete starting configura
 
 ### Keys, listeners, and routing
 
-| Field                       | Default / requirement                                                       |
-| --------------------------- | --------------------------------------------------------------------------- |
-| `listen`                    | `127.0.0.1:8080`.                                                           |
-| `server_keys`               | At least one local key is required.                                         |
-| `zen_keys`, `go_keys`       | At least one upstream key is required unless anonymous access is enabled.   |
-| `anonymous`                 | `false`.                                                                    |
-| `warp.enabled`              | `false`; free-lane traffic leaves through Cloudflare WARP and no proxy.    |
-| `warp.pool_size`            | `2`; upper bound on WARP exits (half pre-registered in the background; the active ring follows concurrency), 1–32. |
-| `warp.stack`                | `ipv6`; `ipv6`, `ipv4`, or `dual`.                                          |
-| `warp.source_ipv6`          | empty; IPv6 prefix (`/64`) each exit binds its outer source from; requires `stack = "ipv6"`. |
-| `prefer`                    | `go`; accepts `go` or `zen`.                                                |
-| `upstream.zen`              | `https://opencode.ai/zen`.                                                  |
-| `upstream.go`               | `https://opencode.ai/zen/go`.                                               |
-| `upstream.anonymous`        | `https://opencode.ai/inference`; the only anonymous lane (the retired `/zen` fallback is commented out in `anonymousUpstreams`). |
-| `proxies`                   | Falls back to `["direct"]` when both proxy sources are empty.               |
-| `proxyfile`                 | Optional; relative paths resolve beside the configuration file.             |
-| `models.refresh_seconds`    | `300`; minimum 1.                                                           |
-| `models.protocols`          | `{}`; per-model native protocol overrides.                                  |
-| `models.free_only`          | `false`; expose and route only free models, even with Zen or Go keys.       |
+| Field                       | Default / requirement                                                                                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `listen`                    | `127.0.0.1:8080`.                                                                                                                                                                      |
+| `server_keys`               | At least one local key is required.                                                                                                                                                    |
+| `zen_keys`, `go_keys`       | At least one upstream key is required unless anonymous access is enabled.                                                                                                              |
+| `anonymous`                 | `false`.                                                                                                                                                                               |
+| `warp.enabled`              | `false`; free-lane traffic leaves through Cloudflare WARP and no proxy.                                                                                                                |
+| `warp.pool_size`            | `2`; upper bound on WARP exits (half pre-registered in the background; the active ring follows concurrency), 1–32.                                                                     |
+| `warp.stack`                | `ipv6`; `ipv6`, `ipv4`, or `dual`.                                                                                                                                                     |
+| `warp.source_ipv6`          | empty; IPv6 prefix (`/64`) each exit binds its outer source from; requires `stack = "ipv6"`.                                                                                           |
+| `prefer`                    | `go`; accepts `go` or `zen`.                                                                                                                                                           |
+| `upstream.zen`              | `https://opencode.ai/zen`.                                                                                                                                                             |
+| `upstream.go`               | `https://opencode.ai/zen/go`.                                                                                                                                                          |
+| `upstream.anonymous`        | `https://opencode.ai/inference`; the only anonymous lane (the retired `/zen` fallback is commented out in `anonymousUpstreams`).                                                       |
+| `proxies`                   | Falls back to `["direct"]` when both proxy sources are empty.                                                                                                                          |
+| `proxyfile`                 | Optional; relative paths resolve beside the configuration file.                                                                                                                        |
+| `models.refresh_seconds`    | `300`; minimum 1.                                                                                                                                                                      |
+| `models.protocols`          | `{}`; per-model native protocol overrides.                                                                                                                                             |
+| `models.free_only`          | `false`; expose and route only free models, even with Zen or Go keys.                                                                                                                  |
 | `models.active_probes`      | `false`; when disabled, model availability is tracked passively from live requests without sending synthetic inference probes. Set to `true` to opt in to background inference probes. |
-| `models.anonymous_backoff`  | Absent (off); `{threshold, base_hours, max_hours}`, defaulting to `6`, `1`, `24`. |
-| `reasoning.effort`          | Empty (off); `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `none`. |
-| `reasoning.effort_by_model` | `{}`; per-model overrides of `reasoning.effort`.                            |
+| `models.anonymous_backoff`  | Absent (off); `{threshold, base_hours, max_hours}`, defaulting to `6`, `1`, `24`.                                                                                                      |
+| `reasoning.effort`          | Empty (off); `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `none`.                                                                                                            |
+| `reasoning.effort_by_model` | `{}`; per-model overrides of `reasoning.effort`.                                                                                                                                       |
 
 ### Forced thinking level
 
@@ -378,12 +378,12 @@ pool+http://127.0.0.1:7891
 
 A pool entry is handled differently from a static proxy:
 
-| Behavior                  | Static proxy                                                        | `#pool` entry                                                                |
-| ------------------------- | ------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Connection reuse          | Keep-alive plus HTTP/2 multiplexing (`performance.*` pool settings) | A fresh TCP + CONNECT tunnel per request (`DisableKeepAlives`, no HTTP/2)    |
-| Failure cooldown          | 15s–120s exponential backoff, inflated by `Retry-After`             | None: the next request simply draws a new exit IP                             |
-| Health eviction           | Marked unhealthy, keys rebound, rechecked every 15 minutes          | Never evicted; the health check is skipped entirely                           |
-| Anonymous lane retries    | One visit per exit, up to `performance.max_anonymous_exits` exits   | Up to `retry.max_attempts`, cycling the pool entry                            |
+| Behavior               | Static proxy                                                        | `#pool` entry                                                             |
+| ---------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| Connection reuse       | Keep-alive plus HTTP/2 multiplexing (`performance.*` pool settings) | A fresh TCP + CONNECT tunnel per request (`DisableKeepAlives`, no HTTP/2) |
+| Failure cooldown       | 15s–120s exponential backoff, inflated by `Retry-After`             | None: the next request simply draws a new exit IP                         |
+| Health eviction        | Marked unhealthy, keys rebound, rechecked every 15 minutes          | Never evicted; the health check is skipped entirely                       |
+| Anonymous lane retries | One visit per exit, up to `performance.max_anonymous_exits` exits   | Up to `retry.max_attempts`, cycling the pool entry                        |
 
 Use it when the endpoint behind the URL already performs the rotation and the pool's own exit IPs are individually rate-limited or flaky; the gateway then treats each attempt as a fresh endpoint instead of pinning the conversation to one exit. A single `#pool` entry is enough — you no longer need to list dozens of exits. Static entries keep the pooling behavior described below.
 
@@ -396,6 +396,7 @@ Use it when the endpoint behind the URL already performs the rotation and the po
 | `performance.attempt_timeout_seconds`   | `0`     | Whole-attempt bound; 0 uses the request timeout.       |
 | `performance.max_anonymous_exits`       | `8`     | Distinct static proxy exits per anonymous request.     |
 | `performance.free_tier_block_seconds`   | `900`   | Cool-down for an exit the free tier flagged.           |
+| `performance.tool_arg_remap`            | `false` | Rewrite official argument keys to the caller's schema. |
 | `performance.connect_timeout_seconds`   | `5`     | Connection establishment timeout.                      |
 | `performance.failure_cooldown_seconds`  | `15`    | Base failure cooldown.                                 |
 | `performance.max_idle_conns`            | `2048`  | Idle connection limit per proxy transport.             |
@@ -585,4 +586,3 @@ Observations are persisted by upstream URL, model and native protocol, displayed
 SPDX-License-Identifier: GPL-3.0-or-later
 
 This project is free software: you may redistribute and modify it under the GNU General Public License as published by the Free Software Foundation, either version 3 or (at your option) any later version. It is distributed without any warranty. See [LICENSE](LICENSE) for the full terms.
-

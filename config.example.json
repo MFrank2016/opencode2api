@@ -37,7 +37,8 @@
     "attempt_timeout_seconds": 0,
     "first_event_timeout_seconds": 0,
     "max_anonymous_exits": 8,
-    "free_tier_block_seconds": 900
+    "free_tier_block_seconds": 900,
+    "tool_arg_remap": false
   },
   "logging": {
     "level": "info",
@@ -59,7 +60,13 @@
   "rotation": {
     "sota": {
       "alias": "sota",
-      "order": ["deepseek-v4.1-flash", "glm-5.3", "grok-4.6", "kimi-k3", "qwen3.8-max"]
+      "order": [
+        "deepseek-v4.1-flash",
+        "glm-5.3",
+        "grok-4.6",
+        "kimi-k3",
+        "qwen3.8-max"
+      ]
     },
     "sweet": {
       "alias": "sweet",

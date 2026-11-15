@@ -296,29 +296,29 @@ Key 初始化时均衡分配到代理。真实流量可以触发代理检查、K
 
 ### Key、监听地址与路由
 
-| 字段                        | 默认值或要求                                                                          |
-| --------------------------- | ------------------------------------------------------------------------------------- |
-| `listen`                    | `127.0.0.1:8080`。                                                                    |
-| `server_keys`               | 至少一个本地 Key。                                                                    |
-| `zen_keys`、`go_keys`       | 未启用匿名模式时，至少需要一个上游 Key。                                              |
-| `anonymous`                 | `false`。                                                                             |
-| `warp.enabled`              | `false`；免费通道流量通过 Cloudflare WARP 出口，不使用代理。                          |
-| `warp.pool_size`            | `2`；WARP 出口上限（后台预注册一半，活跃出口按并发调整），1–32。                    |
-| `warp.stack`                | `ipv6`；可选 `ipv6`、`ipv4`、`dual`。                                                 |
-| `warp.source_ipv6`          | 空；每个出口绑定的外层 IPv6 源前缀（`/64`），要求 `stack = "ipv6"`。                  |
-| `prefer`                    | `go`；可选 `go`、`zen`。                                                              |
-| `upstream.zen`              | `https://opencode.ai/zen`。                                                           |
-| `upstream.go`               | `https://opencode.ai/zen/go`。                                                        |
-| `upstream.anonymous`        | `https://opencode.ai/inference`；匿名通道优先使用，失败后回退到 `/zen`。             |
-| `proxies`                   | 两个代理来源都为空时，使用 `["direct"]`。                                             |
-| `proxyfile`                 | 可选；相对路径基于配置文件所在目录解析。                                              |
-| `models.refresh_seconds`    | `300`；最小为 1。                                                                     |
-| `models.protocols`          | `{}`；按模型 ID 覆盖原生协议。                                                        |
-| `models.free_only`          | `false`；即使配置了 Zen / Go Key，也只暴露和路由免费模型。                            |
+| 字段                        | 默认值或要求                                                                                  |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| `listen`                    | `127.0.0.1:8080`。                                                                            |
+| `server_keys`               | 至少一个本地 Key。                                                                            |
+| `zen_keys`、`go_keys`       | 未启用匿名模式时，至少需要一个上游 Key。                                                      |
+| `anonymous`                 | `false`。                                                                                     |
+| `warp.enabled`              | `false`；免费通道流量通过 Cloudflare WARP 出口，不使用代理。                                  |
+| `warp.pool_size`            | `2`；WARP 出口上限（后台预注册一半，活跃出口按并发调整），1–32。                              |
+| `warp.stack`                | `ipv6`；可选 `ipv6`、`ipv4`、`dual`。                                                         |
+| `warp.source_ipv6`          | 空；每个出口绑定的外层 IPv6 源前缀（`/64`），要求 `stack = "ipv6"`。                          |
+| `prefer`                    | `go`；可选 `go`、`zen`。                                                                      |
+| `upstream.zen`              | `https://opencode.ai/zen`。                                                                   |
+| `upstream.go`               | `https://opencode.ai/zen/go`。                                                                |
+| `upstream.anonymous`        | `https://opencode.ai/inference`；匿名通道优先使用，失败后回退到 `/zen`。                      |
+| `proxies`                   | 两个代理来源都为空时，使用 `["direct"]`。                                                     |
+| `proxyfile`                 | 可选；相对路径基于配置文件所在目录解析。                                                      |
+| `models.refresh_seconds`    | `300`；最小为 1。                                                                             |
+| `models.protocols`          | `{}`；按模型 ID 覆盖原生协议。                                                                |
+| `models.free_only`          | `false`；即使配置了 Zen / Go Key，也只暴露和路由免费模型。                                    |
 | `models.active_probes`      | `false`；关闭时通过实际请求被动追踪模型可用性，不主动发起测试请求。设为 `true` 开启主动探测。 |
-| `models.anonymous_backoff`  | 缺省关闭；`{threshold, base_hours, max_hours}`，默认 6、1、24。                       |
-| `reasoning.effort`          | 空（关闭）；可选 `auto`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`none`。 |
-| `reasoning.effort_by_model` | `{}`；按模型 ID 覆盖 `reasoning.effort`。                                             |
+| `models.anonymous_backoff`  | 缺省关闭；`{threshold, base_hours, max_hours}`，默认 6、1、24。                               |
+| `reasoning.effort`          | 空（关闭）；可选 `auto`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`none`。         |
+| `reasoning.effort_by_model` | `{}`；按模型 ID 覆盖 `reasoning.effort`。                                                     |
 
 ### 强制思考强度
 
@@ -372,30 +372,31 @@ pool+http://127.0.0.1:7891
 
 代理池条目的处理方式与静态代理完全不同：
 
-| 行为         | 静态代理                                    | `#pool` 条目                                              |
-| ------------ | ------------------------------------------- | --------------------------------------------------------- |
-| 连接复用     | Keep-alive + HTTP/2 多路复用（`performance.*` 连接池参数） | 每次请求新建 TCP + CONNECT 隧道（`DisableKeepAlives`，禁用 HTTP/2） |
-| 失败冷却     | 15s–120s 指数退避，并受 `Retry-After` 影响  | 无冷却：下一次请求直接换一个新出口 IP                     |
-| 可用性剔除   | 标记不可用、迁移 Key、每 15 分钟复检        | 永不剔除，完全跳过健康检查                                |
-| 匿名通道重试 | 每个出口最多访问一次，最多 `performance.max_anonymous_exits` 个出口 | 最多尝试 `retry.max_attempts` 次，循环该池条目            |
+| 行为         | 静态代理                                                            | `#pool` 条目                                                        |
+| ------------ | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| 连接复用     | Keep-alive + HTTP/2 多路复用（`performance.*` 连接池参数）          | 每次请求新建 TCP + CONNECT 隧道（`DisableKeepAlives`，禁用 HTTP/2） |
+| 失败冷却     | 15s–120s 指数退避，并受 `Retry-After` 影响                          | 无冷却：下一次请求直接换一个新出口 IP                               |
+| 可用性剔除   | 标记不可用、迁移 Key、每 15 分钟复检                                | 永不剔除，完全跳过健康检查                                          |
+| 匿名通道重试 | 每个出口最多访问一次，最多 `performance.max_anonymous_exits` 个出口 | 最多尝试 `retry.max_attempts` 次，循环该池条目                      |
 
 当 URL 背后的服务本身就在做轮换、而池内出口 IP 会被单独限流或不稳定时使用它：网关会把每次尝试都当作新出口，而不是把整个会话固定在某个出口上。只要一条 `#pool` 条目即可，无需再罗列几十个出口。静态条目仍然保留下文的连接池行为。
 
 ### 超时与连接池
 
-| 字段                                    | 默认值 | 含义                                             |
-| --------------------------------------- | ------ | ------------------------------------------------ |
-| `retry.max_attempts`                    | `3`    | 每个认证 Tier 的尝试次数，包含首次请求。         |
-| `retry.timeout_seconds`                 | `300`  | 推理请求总超时，包含流式响应读取。               |
-| `performance.attempt_timeout_seconds`   | `0`    | 单次尝试的总超时；0 表示使用请求总超时。         |
-| `performance.max_anonymous_exits`       | `8`    | 每个匿名请求最多尝试的静态代理出口数。           |
-| `performance.free_tier_block_seconds`   | `900`  | 被免费层标记的出口冷却时长。                     |
-| `performance.connect_timeout_seconds`   | `5`    | 建立连接的超时。                                 |
-| `performance.failure_cooldown_seconds`  | `15`   | 失败冷却基数。                                   |
-| `performance.max_idle_conns`            | `2048` | 每个代理 Transport 的空闲连接上限。              |
-| `performance.max_idle_conns_per_host`   | `256`  | 每个 Transport 对单个主机的空闲连接上限。        |
-| `performance.max_conns_per_host`        | `0`    | 单个主机的连接上限；0 表示不限制。               |
-| `performance.idle_conn_timeout_seconds` | `120`  | 空闲连接保留时间。                               |
+| 字段                                    | 默认值  | 含义                                      |
+| --------------------------------------- | ------- | ----------------------------------------- |
+| `retry.max_attempts`                    | `3`     | 每个认证 Tier 的尝试次数，包含首次请求。  |
+| `retry.timeout_seconds`                 | `300`   | 推理请求总超时，包含流式响应读取。        |
+| `performance.attempt_timeout_seconds`   | `0`     | 单次尝试的总超时；0 表示使用请求总超时。  |
+| `performance.max_anonymous_exits`       | `8`     | 每个匿名请求最多尝试的静态代理出口数。    |
+| `performance.free_tier_block_seconds`   | `900`   | 被免费层标记的出口冷却时长。              |
+| `performance.tool_arg_remap`            | `false` | 按调用方工具 schema 改写官方工具参数名。  |
+| `performance.connect_timeout_seconds`   | `5`     | 建立连接的超时。                          |
+| `performance.failure_cooldown_seconds`  | `15`    | 失败冷却基数。                            |
+| `performance.max_idle_conns`            | `2048`  | 每个代理 Transport 的空闲连接上限。       |
+| `performance.max_idle_conns_per_host`   | `256`   | 每个 Transport 对单个主机的空闲连接上限。 |
+| `performance.max_conns_per_host`        | `0`     | 单个主机的连接上限；0 表示不限制。        |
+| `performance.idle_conn_timeout_seconds` | `120`   | 空闲连接保留时间。                        |
 
 单次响应头超时不会超过请求总超时。希望慢节点仍能留出回退时间时，可以将它设为小于总超时的值。请求上下文过期后会停止后续尝试，不会惩罚尚未实际使用的 Key 或代理。
 

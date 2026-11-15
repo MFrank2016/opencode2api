@@ -68,11 +68,11 @@ File mẫu lắng nghe `127.0.0.1:8080` cho API và `0.0.0.0:8081` cho WebUI. M�
 
 Tuỳ chọn dòng lệnh:
 
-| Tuỳ chọn       | Mặc định       | Mục đích                                     |
-| -------------- | -------------- | -------------------------------------------- |
-| `-config`      | `config.json`  | Đường dẫn file cấu hình.                     |
-| `-listen`      | Không đặt      | Ghi đè địa chỉ lắng nghe của API.            |
-| `-web-listen`  | Không đặt      | Ghi đè địa chỉ lắng nghe của WebUI.          |
+| Tuỳ chọn      | Mặc định      | Mục đích                            |
+| ------------- | ------------- | ----------------------------------- |
+| `-config`     | `config.json` | Đường dẫn file cấu hình.            |
+| `-listen`     | Không đặt     | Ghi đè địa chỉ lắng nghe của API.   |
+| `-web-listen` | Không đặt     | Ghi đè địa chỉ lắng nghe của WebUI. |
 
 Thư mục cấu hình phải ghi được để thực hiện việc chuyển mật khẩu, lưu cấu hình và cache mô hình.
 
@@ -98,13 +98,13 @@ Container chạy dịch vụ bằng user không có đặc quyền. Compose dùn
 
 WARP chỉ cần UDP ra ngoài (endpoint Cloudflare, cổng `2408`), nên thiết lập user thường, không `NET_ADMIN` của image vẫn dùng được; không cần chuyển sang host networking hay thêm `--cap-add`. Nếu mạng container chặn UDP, việc bật WARP sẽ thất bại lúc khởi động.
 
-| Biến Compose                     | Mặc định  | Tác dụng                                                    |
-| -------------------------------- | --------- | ----------------------------------------------------------- |
-| `OPENCODE2API_VERSION`           | `latest`  | Tag image. Ghim tag release khi cần phiên bản cố định.       |
-| `OPENCODE2API_PORT`              | `8080`    | Cổng host ánh xạ tới cổng 8080 của container.                |
-| `OPENCODE2API_WEBUI_PORT`        | `8081`    | Cổng host ánh xạ tới cổng 8081 của container.                |
-| `OPENCODE2API_LISTEN`            | Không đặt | Ghi đè rõ ràng địa chỉ lắng nghe API trong container.        |
-| `OPENCODE2API_WEBUI_LISTEN`      | Không đặt | Ghi đè rõ ràng địa chỉ lắng nghe WebUI trong container.      |
+| Biến Compose                | Mặc định  | Tác dụng                                                |
+| --------------------------- | --------- | ------------------------------------------------------- |
+| `OPENCODE2API_VERSION`      | `latest`  | Tag image. Ghim tag release khi cần phiên bản cố định.  |
+| `OPENCODE2API_PORT`         | `8080`    | Cổng host ánh xạ tới cổng 8080 của container.           |
+| `OPENCODE2API_WEBUI_PORT`   | `8081`    | Cổng host ánh xạ tới cổng 8081 của container.           |
+| `OPENCODE2API_LISTEN`       | Không đặt | Ghi đè rõ ràng địa chỉ lắng nghe API trong container.   |
+| `OPENCODE2API_WEBUI_LISTEN` | Không đặt | Ghi đè rõ ràng địa chỉ lắng nghe WebUI trong container. |
 
 Hai biến cuối trở thành `LISTEN_ADDRESS` và `WEBUI_LISTEN_ADDRESS` bên trong container. Giá trị rỗng sẽ dùng file cấu hình. Khi khởi tạo cấu hình, entrypoint đổi địa chỉ API mẫu `127.0.0.1:8080` thành `0.0.0.0:8080` để các cổng đã publish truy cập được.
 
@@ -131,14 +131,14 @@ docker run -d --name opencode2api \
 
 Gửi `Authorization: Bearer YOUR_LOCAL_API_KEY` hoặc `x-api-key: YOUR_LOCAL_API_KEY`. Health check không cần xác thực.
 
-| Phương thức | Đường dẫn               | Mô tả                                                          |
-| ----------- | ----------------------- | ------------------------------------------------------------- |
-| GET         | `/v1/models`            | Các mô hình có thể định tuyến với cấu hình hiện tại.          |
-| POST        | `/v1/chat/completions`  | Chat Completions.                                              |
-| POST        | `/v1/responses`         | Responses.                                                     |
-| POST        | `/v1/messages`          | Anthropic Messages.                                            |
-| POST        | `/v1/systemone`         | Quyết định có cấu trúc của System One.                        |
-| GET         | `/healthz`              | Trạng thái sẵn sàng và tóm tắt tài nguyên.                     |
+| Phương thức | Đường dẫn              | Mô tả                                                |
+| ----------- | ---------------------- | ---------------------------------------------------- |
+| GET         | `/v1/models`           | Các mô hình có thể định tuyến với cấu hình hiện tại. |
+| POST        | `/v1/chat/completions` | Chat Completions.                                    |
+| POST        | `/v1/responses`        | Responses.                                           |
+| POST        | `/v1/messages`         | Anthropic Messages.                                  |
+| POST        | `/v1/systemone`        | Quyết định có cấu trúc của System One.               |
+| GET         | `/healthz`             | Trạng thái sẵn sàng và tóm tắt tài nguyên.           |
 
 Hãy tìm một mô hình khả dụng trước:
 
@@ -300,28 +300,28 @@ Xem [config.example.json](config.example.json) để có một cấu hình khở
 
 ### Key, cổng lắng nghe và định tuyến
 
-| Trường                     | Mặc định / yêu cầu                                              |
-| -------------------------- | ---------------------------------------------------------------- |
-| `listen`                   | `127.0.0.1:8080`.                                                |
-| `server_keys`              | Cần ít nhất một key cục bộ.                                       |
-| `zen_keys`, `go_keys`      | Cần ít nhất một key upstream trừ khi bật truy cập ẩn danh.       |
-| `anonymous`                | `false`.                                                         |
-| `warp.enabled`             | `false`; lưu lượng làn miễn phí đi qua Cloudflare WARP, không dùng proxy. |
-| `warp.pool_size`           | `2`; giới hạn trên số đầu ra WARP (một nửa đăng ký trước ở nền; vòng hoạt động theo mức đồng thời), 1–32. |
-| `warp.stack`               | `ipv6`; `ipv6`, `ipv4` hoặc `dual`.                              |
-| `warp.source_ipv6`         | rỗng; tiền tố IPv6 (`/64`) mỗi đầu ra bind nguồn bên ngoài; cần `stack = "ipv6"`. |
-| `prefer`                   | `go`; nhận `go` hoặc `zen`.                                      |
-| `upstream.zen`             | `https://opencode.ai/zen`.                                       |
-| `upstream.go`              | `https://opencode.ai/zen/go`.                                    |
-| `upstream.anonymous`       | `https://opencode.ai/inference`; kênh ẩn danh thử trước, dự phòng về `/zen`. |
-| `proxies`                  | Rơi về `["direct"]` khi cả hai nguồn proxy đều rỗng.              |
-| `proxyfile`                | Không bắt buộc; đường dẫn tương đối được phân giải cạnh file cấu hình. |
-| `models.refresh_seconds`   | `300`; tối thiểu 1.                                              |
-| `models.protocols`         | `{}`; ghi đè giao thức gốc theo từng mô hình.                   |
-| `models.free_only`         | `false`; chỉ công khai và định tuyến mô hình miễn phí, kể cả khi có key Zen hoặc Go. |
-| `models.anonymous_backoff` | Tắt khi vắng mặt; `{threshold, base_hours, max_hours}`, mặc định 6, 1, 24. |
-| `reasoning.effort`         | Rỗng (tắt); `minimal`, `low`, `medium`, `high`, `xhigh`, `max` hoặc `none`. |
-| `reasoning.effort_by_model`| `{}`; ghi đè `reasoning.effort` theo từng mô hình.              |
+| Trường                      | Mặc định / yêu cầu                                                                                        |
+| --------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `listen`                    | `127.0.0.1:8080`.                                                                                         |
+| `server_keys`               | Cần ít nhất một key cục bộ.                                                                               |
+| `zen_keys`, `go_keys`       | Cần ít nhất một key upstream trừ khi bật truy cập ẩn danh.                                                |
+| `anonymous`                 | `false`.                                                                                                  |
+| `warp.enabled`              | `false`; lưu lượng làn miễn phí đi qua Cloudflare WARP, không dùng proxy.                                 |
+| `warp.pool_size`            | `2`; giới hạn trên số đầu ra WARP (một nửa đăng ký trước ở nền; vòng hoạt động theo mức đồng thời), 1–32. |
+| `warp.stack`                | `ipv6`; `ipv6`, `ipv4` hoặc `dual`.                                                                       |
+| `warp.source_ipv6`          | rỗng; tiền tố IPv6 (`/64`) mỗi đầu ra bind nguồn bên ngoài; cần `stack = "ipv6"`.                         |
+| `prefer`                    | `go`; nhận `go` hoặc `zen`.                                                                               |
+| `upstream.zen`              | `https://opencode.ai/zen`.                                                                                |
+| `upstream.go`               | `https://opencode.ai/zen/go`.                                                                             |
+| `upstream.anonymous`        | `https://opencode.ai/inference`; kênh ẩn danh thử trước, dự phòng về `/zen`.                              |
+| `proxies`                   | Rơi về `["direct"]` khi cả hai nguồn proxy đều rỗng.                                                      |
+| `proxyfile`                 | Không bắt buộc; đường dẫn tương đối được phân giải cạnh file cấu hình.                                    |
+| `models.refresh_seconds`    | `300`; tối thiểu 1.                                                                                       |
+| `models.protocols`          | `{}`; ghi đè giao thức gốc theo từng mô hình.                                                             |
+| `models.free_only`          | `false`; chỉ công khai và định tuyến mô hình miễn phí, kể cả khi có key Zen hoặc Go.                      |
+| `models.anonymous_backoff`  | Tắt khi vắng mặt; `{threshold, base_hours, max_hours}`, mặc định 6, 1, 24.                                |
+| `reasoning.effort`          | Rỗng (tắt); `minimal`, `low`, `medium`, `high`, `xhigh`, `max` hoặc `none`.                               |
+| `reasoning.effort_by_model` | `{}`; ghi đè `reasoning.effort` theo từng mô hình.                                                        |
 
 ### Bậc suy luận bị ép
 
@@ -367,46 +367,47 @@ pool+http://127.0.0.1:7891
 
 Mục `#pool` được xử lý khác hoàn toàn so với proxy tĩnh:
 
-| Hành vi               | Proxy tĩnh                                                     | Mục `#pool`                                                              |
-| --------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Tái sử dụng kết nối   | Keep-alive và ghép kênh HTTP/2 (tham số `performance.*`)       | Một tunnel TCP + CONNECT mới cho mỗi request (`DisableKeepAlives`, không HTTP/2) |
-| Cooldown khi lỗi      | 15s–120s lùi theo cấp số nhân, cộng thêm `Retry-After`         | Không: request kế tiếp lấy luôn exit IP mới                              |
-| Loại bỏ theo sức khoẻ | Đánh dấu không khoẻ, chuyển key, kiểm tra lại mỗi 15 phút      | Không bao giờ bị loại bỏ; bỏ qua hoàn toàn health check                 |
-| Số lần thử kênh ẩn danh | Một lần ghé mỗi exit, tối đa `performance.max_anonymous_exits` exit | Tối đa `retry.max_attempts` lần, quay vòng mục pool                      |
+| Hành vi                 | Proxy tĩnh                                                          | Mục `#pool`                                                                      |
+| ----------------------- | ------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Tái sử dụng kết nối     | Keep-alive và ghép kênh HTTP/2 (tham số `performance.*`)            | Một tunnel TCP + CONNECT mới cho mỗi request (`DisableKeepAlives`, không HTTP/2) |
+| Cooldown khi lỗi        | 15s–120s lùi theo cấp số nhân, cộng thêm `Retry-After`              | Không: request kế tiếp lấy luôn exit IP mới                                      |
+| Loại bỏ theo sức khoẻ   | Đánh dấu không khoẻ, chuyển key, kiểm tra lại mỗi 15 phút           | Không bao giờ bị loại bỏ; bỏ qua hoàn toàn health check                          |
+| Số lần thử kênh ẩn danh | Một lần ghé mỗi exit, tối đa `performance.max_anonymous_exits` exit | Tối đa `retry.max_attempts` lần, quay vòng mục pool                              |
 
 Dùng khi bản thân endpoint sau URL đã tự luân chuyển, còn từng exit IP trong pool bị giới hạn riêng hoặc chập chờn: gateway sẽ coi mỗi lần thử là một endpoint mới thay vì ghim cả phiên vào một exit. Chỉ cần một mục `#pool` là đủ, không cần liệt kê hàng chục exit. Các mục tĩnh vẫn giữ hành vi pooling mô tả bên dưới.
 
 ### Timeout và connection pool
 
-| Trường                                   | Mặc định | Ý nghĩa                                                     |
-| ---------------------------------------- | -------- | ----------------------------------------------------------- |
-| `retry.max_attempts`                     | `3`      | Số lần thử cho mỗi tier có xác thực, kể cả lần đầu.        |
-| `retry.timeout_seconds`                  | `300`    | Timeout suy luận tổng, gồm cả thời gian đọc luồng.          |
-| `performance.attempt_timeout_seconds`    | `0`      | Giới hạn cho một lần thử; 0 dùng timeout của request.      |
-| `performance.max_anonymous_exits`        | `8`      | Số exit proxy tĩnh tối đa cho mỗi request ẩn danh.          |
-| `performance.free_tier_block_seconds`    | `900`    | Thời gian cooldown cho exit bị tầng miễn phí đánh dấu.      |
-| `performance.connect_timeout_seconds`    | `5`      | Timeout thiết lập kết nối.                                  |
-| `performance.failure_cooldown_seconds`   | `15`     | Cooldown lỗi cơ sở.                                          |
-| `performance.max_idle_conns`             | `2048`   | Giới hạn kết nối rảnh cho mỗi transport proxy.              |
-| `performance.max_idle_conns_per_host`    | `256`    | Giới hạn kết nối rảnh cho mỗi host và transport.            |
-| `performance.max_conns_per_host`         | `0`      | Giới hạn kết nối cho mỗi host; 0 là không giới hạn.        |
-| `performance.idle_conn_timeout_seconds`  | `120`    | Thời gian sống của kết nối rảnh.                            |
+| Trường                                  | Mặc định | Ý nghĩa                                                    |
+| --------------------------------------- | -------- | ---------------------------------------------------------- |
+| `retry.max_attempts`                    | `3`      | Số lần thử cho mỗi tier có xác thực, kể cả lần đầu.        |
+| `retry.timeout_seconds`                 | `300`    | Timeout suy luận tổng, gồm cả thời gian đọc luồng.         |
+| `performance.attempt_timeout_seconds`   | `0`      | Giới hạn cho một lần thử; 0 dùng timeout của request.      |
+| `performance.max_anonymous_exits`       | `8`      | Số exit proxy tĩnh tối đa cho mỗi request ẩn danh.         |
+| `performance.free_tier_block_seconds`   | `900`    | Thời gian cooldown cho exit bị tầng miễn phí đánh dấu.     |
+| `performance.tool_arg_remap`            | `false`  | Đổi tên tham số chính thức theo schema công cụ của caller. |
+| `performance.connect_timeout_seconds`   | `5`      | Timeout thiết lập kết nối.                                 |
+| `performance.failure_cooldown_seconds`  | `15`     | Cooldown lỗi cơ sở.                                        |
+| `performance.max_idle_conns`            | `2048`   | Giới hạn kết nối rảnh cho mỗi transport proxy.             |
+| `performance.max_idle_conns_per_host`   | `256`    | Giới hạn kết nối rảnh cho mỗi host và transport.           |
+| `performance.max_conns_per_host`        | `0`      | Giới hạn kết nối cho mỗi host; 0 là không giới hạn.        |
+| `performance.idle_conn_timeout_seconds` | `120`    | Thời gian sống của kết nối rảnh.                           |
 
 Timeout header cho mỗi lần thử bị chặn trên bởi timeout của request. Hãy đặt nó thấp hơn timeout tổng nếu muốn một upstream chậm vẫn còn thời gian chuyển sang dự phòng. Context của request đã hết hạn sẽ dừng các lần thử tiếp theo mà không phạt oan key hay proxy chưa dùng.
 
 ### Nhật ký và quản trị
 
-| Trường                        | Mặc định / yêu cầu                                     |
-| ----------------------------- | ------------------------------------------------------- |
-| `logging.level`               | `info`; nhận `debug`, `info`, `warn`, `error`.          |
-| `logging.ring_size`           | `2000`; khoảng 100–50.000.                              |
-| `logging.dump_request_bodies` | `false`. Cần log mức `debug` để xuất body đi ra.        |
-| `webui.enabled`               | `false` nếu bỏ qua; file mẫu đặt là `true`.            |
-| `webui.listen`                | `0.0.0.0:8081`.                                          |
-| `webui.username`              | Bắt buộc khi bật WebUI; file mẫu dùng `admin`.          |
-| `webui.password`              | Mật khẩu khởi tạo, tối thiểu 10 ký tự.                  |
+| Trường                        | Mặc định / yêu cầu                                           |
+| ----------------------------- | ------------------------------------------------------------ |
+| `logging.level`               | `info`; nhận `debug`, `info`, `warn`, `error`.               |
+| `logging.ring_size`           | `2000`; khoảng 100–50.000.                                   |
+| `logging.dump_request_bodies` | `false`. Cần log mức `debug` để xuất body đi ra.             |
+| `webui.enabled`               | `false` nếu bỏ qua; file mẫu đặt là `true`.                  |
+| `webui.listen`                | `0.0.0.0:8081`.                                              |
+| `webui.username`              | Bắt buộc khi bật WebUI; file mẫu dùng `admin`.               |
+| `webui.password`              | Mật khẩu khởi tạo, tối thiểu 10 ký tự.                       |
 | `webui.password_hash`         | Hash Argon2id được sinh ra; thay thế mật khẩu văn bản thuần. |
-| `webui.session_ttl_minutes`   | `720`; khoảng 5–10.080.                                 |
+| `webui.session_ttl_minutes`   | `720`; khoảng 5–10.080.                                      |
 
 Khi khởi động, mật khẩu khởi tạo được băm và gỡ khỏi cấu hình. Bản sao lưu chứa bản văn bản thuần đó bị xoá. Hãy giữ file cấu hình và bản sao lưu ở chế độ riêng tư: upstream key và credential proxy vẫn là bí mật cấu hình cần thiết.
 
@@ -416,18 +417,18 @@ Body dump là tuỳ chọn và giới hạn 64 KiB cho mỗi body đã chuẩn b
 
 Cổng quản trị phục vụ UI và các route `/api/*`. Việc xác thực dùng một tài khoản quản trị, session phía máy chủ, cookie HttpOnly/SameSite, kiểm tra CSRF cho thao tác ghi, và giới hạn số lần đăng nhập.
 
-| Route quản trị                                 | Mục đích                                                        |
-| ---------------------------------------------- | --------------------------------------------------------------- |
-| `POST /api/auth/login`                        | Đăng nhập và nhận cookie session cùng CSRF token.                |
-| `GET /api/auth/session`, `POST /api/auth/logout` | Kiểm tra hoặc kết thúc session.                               |
-| `GET /api/config`, `PUT /api/config`          | Đọc cấu hình đã che hoặc áp dụng thay đổi.                      |
-| `POST /api/config/reload`                     | Nạp lại file từ đĩa.                                            |
-| `POST /api/config/reveal`                     | Hiện bí mật đã cấu hình sau khi xác minh mật khẩu.              |
-| `PUT /api/account`                            | Cập nhật thông tin đăng nhập sau khi xác minh mật khẩu; vô hiệu hoá session. |
-| `GET /api/monitor`                            | Thống kê request, token, upstream và tài nguyên.                |
-| `GET /api/debug/models`                       | Định tuyến mô hình, vân tay key và chẩn đoán metadata.          |
-| `POST /api/debug/inference`                   | Chạy một request Playground.                                     |
-| `GET /api/logs`, `GET /api/logs/stream`       | Log gần đây hoặc đăng ký SSE trực tiếp.                         |
+| Route quản trị                                   | Mục đích                                                                     |
+| ------------------------------------------------ | ---------------------------------------------------------------------------- |
+| `POST /api/auth/login`                           | Đăng nhập và nhận cookie session cùng CSRF token.                            |
+| `GET /api/auth/session`, `POST /api/auth/logout` | Kiểm tra hoặc kết thúc session.                                              |
+| `GET /api/config`, `PUT /api/config`             | Đọc cấu hình đã che hoặc áp dụng thay đổi.                                   |
+| `POST /api/config/reload`                        | Nạp lại file từ đĩa.                                                         |
+| `POST /api/config/reveal`                        | Hiện bí mật đã cấu hình sau khi xác minh mật khẩu.                           |
+| `PUT /api/account`                               | Cập nhật thông tin đăng nhập sau khi xác minh mật khẩu; vô hiệu hoá session. |
+| `GET /api/monitor`                               | Thống kê request, token, upstream và tài nguyên.                             |
+| `GET /api/debug/models`                          | Định tuyến mô hình, vân tay key và chẩn đoán metadata.                       |
+| `POST /api/debug/inference`                      | Chạy một request Playground.                                                 |
+| `GET /api/logs`, `GET /api/logs/stream`          | Log gần đây hoặc đăng ký SSE trực tiếp.                                      |
 
 Request Playground cần session và `X-CSRF-Token`, giới hạn 12 lần mỗi phút cho mỗi IP client:
 
@@ -473,15 +474,15 @@ Bản ghi **lần thử** upstream đo trao đổi HTTP tính tới lúc nhận 
 
 Thống kê token chỉ dùng usage được báo. Token input bao gồm đọc và ghi cache; token cache riêng đếm các lần đọc cache. Usage thiếu không được ước tính, và độ phủ cho biết bao nhiêu request suy luận đã định tuyến có báo usage. `usage.server_keys` tách request và token theo server key cục bộ mà caller đã xác thực (vân tay của nó, như hiển thị ở `/api/api-keys`); lưu lượng Playground được tính dưới mục `playground`.
 
-| Dữ liệu                                                  | Lưu trữ / thời gian giữ                                        |
-| -------------------------------------------------------- | -------------------------------------------------------------- |
-| Session, số đo, tổng token, kết quả Playground gần nhất   | Bộ nhớ tiến trình; bị xoá khi khởi động lại.                   |
-| Chi tiết request và lần thử                                | Một giờ gần nhất, tối đa 10.000 request và 20.000 lần thử; API trả tối đa 500 mục mỗi loại. |
-| Ring log trực tiếp                                         | Bộ nhớ tiến trình; kích thước do `logging.ring_size` quy định. |
-| Log có cấu trúc                                            | JSON trên stdout; thu thập bên ngoài để lưu lâu dài.          |
-| Cấu hình và phiên bản trước                                 | `config.json` và `config.json.bak`.                             |
-| Cache danh mục mô hình                                      | `config.json.models.catalog.json`.                             |
-| Cache giá/ngừng cấp                                         | `config.json.models.dev.json`.                                 |
+| Dữ liệu                                                 | Lưu trữ / thời gian giữ                                                                     |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Session, số đo, tổng token, kết quả Playground gần nhất | Bộ nhớ tiến trình; bị xoá khi khởi động lại.                                                |
+| Chi tiết request và lần thử                             | Một giờ gần nhất, tối đa 10.000 request và 20.000 lần thử; API trả tối đa 500 mục mỗi loại. |
+| Ring log trực tiếp                                      | Bộ nhớ tiến trình; kích thước do `logging.ring_size` quy định.                              |
+| Log có cấu trúc                                         | JSON trên stdout; thu thập bên ngoài để lưu lâu dài.                                        |
+| Cấu hình và phiên bản trước                             | `config.json` và `config.json.bak`.                                                         |
+| Cache danh mục mô hình                                  | `config.json.models.catalog.json`.                                                          |
+| Cache giá/ngừng cấp                                     | `config.json.models.dev.json`.                                                              |
 
 Tên file cache dựa trên đường dẫn cấu hình thực tế. Các bộ đếm tuổi thọ đều tính theo tuổi thọ tiến trình hiện tại. Các instance không chia sẻ session hay trạng thái giám sát.
 
@@ -546,16 +547,16 @@ for f in webui/js/*.js webui/js/pages/*.js; do node --input-type=module --check 
 
 ## Khắc phục sự cố
 
-| Triệu chứng                                 | Cần kiểm tra                                                                        |
-| ------------------------------------------- | ----------------------------------------------------------------------------------- |
-| API trả 401                                 | Dùng một giá trị `server_keys` cục bộ đã cấu hình.                                 |
-| Health vẫn là `starting`                   | Xem log làm mới danh mục và kết nối đi ra; thêm ghi đè giao thức nếu cần.            |
-| Không có mô hình nào được công khai          | Kiểm tra tier đã cấu hình, điều kiện ẩn danh và hỗ trợ giao thức gốc.               |
-| Request trả 502/504                         | Xem các lần thử upstream, credential, proxy và timeout tổng/theo từng lần thử.       |
-| HTTP 200 nhưng sinh nội dung thất bại        | Xem sự kiện lỗi SSE và kết quả request, không chỉ mã trạng thái HTTP.                |
-| Sửa trên host không có tác dụng trong Docker | File đang hoạt động nằm trong volume trạng thái; import lại hoặc dùng WebUI.        |
-| Không kết nối được cổng của container       | Kiểm tra địa chỉ lắng nghe, cổng đã publish và cấu hình trong volume đang dùng.    |
-| Số liệu giám sát mất sau khi khởi động lại  | Giám sát chỉ nằm trong bộ nhớ; thu thập log stdout ra bên ngoài.                     |
+| Triệu chứng                                  | Cần kiểm tra                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------- |
+| API trả 401                                  | Dùng một giá trị `server_keys` cục bộ đã cấu hình.                              |
+| Health vẫn là `starting`                     | Xem log làm mới danh mục và kết nối đi ra; thêm ghi đè giao thức nếu cần.       |
+| Không có mô hình nào được công khai          | Kiểm tra tier đã cấu hình, điều kiện ẩn danh và hỗ trợ giao thức gốc.           |
+| Request trả 502/504                          | Xem các lần thử upstream, credential, proxy và timeout tổng/theo từng lần thử.  |
+| HTTP 200 nhưng sinh nội dung thất bại        | Xem sự kiện lỗi SSE và kết quả request, không chỉ mã trạng thái HTTP.           |
+| Sửa trên host không có tác dụng trong Docker | File đang hoạt động nằm trong volume trạng thái; import lại hoặc dùng WebUI.    |
+| Không kết nối được cổng của container        | Kiểm tra địa chỉ lắng nghe, cổng đã publish và cấu hình trong volume đang dùng. |
+| Số liệu giám sát mất sau khi khởi động lại   | Giám sát chỉ nằm trong bộ nhớ; thu thập log stdout ra bên ngoài.                |
 
 ## Ghi nhận
 
