@@ -220,6 +220,41 @@ func TestRemapAnthropicStreamBuffersInputJSON(t *testing.T) {
 	}
 }
 
+// Dropping a buffered input_json_delta must not leave its preceding event: line
+// behind as an empty event, which strict SSE clients reject.
+func TestRemapAnthropicStreamLeavesNoDanglingEvent(t *testing.T) {
+	renames := argRenames("read", "Read", ArgRename{From: "path", To: "file_path"})
+	input := strings.Join([]string{
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{}}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"/a\"}"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+	}, "\n")
+
+	out := readStream(t, input, Anthropic, renames)
+	lines := strings.Split(out, "\n")
+	for i, line := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(line), "event:") {
+			continue
+		}
+		next := ""
+		for _, candidate := range lines[i+1:] {
+			if strings.TrimSpace(candidate) != "" {
+				next = strings.TrimSpace(candidate)
+				break
+			}
+		}
+		if !strings.HasPrefix(next, "data:") {
+			t.Fatalf("event line %q has no data line, next is %q:\n%s", line, next, out)
+		}
+	}
+}
+
 // Responses streams arguments as deltas and closes the item with a done event
 // that repeats the full document. Both must agree after remapping.
 func TestRemapResponsesStreamArguments(t *testing.T) {

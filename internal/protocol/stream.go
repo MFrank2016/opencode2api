@@ -253,6 +253,9 @@ type renameStreamReader struct {
 	renamer *streamToolRenamer
 	pending []byte
 	err     error
+	// eventLine holds an SSE "event:" line until its data line decides whether
+	// the event survives, so a dropped data line cannot leave an empty event.
+	eventLine []byte
 }
 
 // Read returns the rewritten stream bytes, buffering one line at a time.
@@ -307,21 +310,45 @@ func (reader *renameStreamReader) rewriteLine(line string) []byte {
 		}
 	}
 	if !strings.HasPrefix(body, "data:") {
+		if strings.HasPrefix(body, "event:") {
+			reader.eventLine = append(reader.eventLine[:0], line...)
+			return nil
+		}
+		if len(reader.eventLine) > 0 {
+			out := append(append([]byte{}, reader.eventLine...), []byte(line)...)
+			reader.eventLine = nil
+			return out
+		}
 		return []byte(line)
 	}
 	raw := strings.TrimSpace(strings.TrimPrefix(body, "data:"))
 	if raw == "" {
+		if len(reader.eventLine) > 0 {
+			out := append(append([]byte{}, reader.eventLine...), []byte(line)...)
+			reader.eventLine = nil
+			return out
+		}
 		return []byte(line)
 	}
 	if raw == "[DONE]" {
+		prefix := reader.renamer.drainBefore()
+		if len(reader.eventLine) > 0 {
+			prefix = append(prefix, reader.eventLine...)
+			reader.eventLine = nil
+		}
 		if final := reader.renamer.finish(); len(final) > 0 {
-			return append(final, []byte(line)...)
+			prefix = append(prefix, final...)
+		}
+		if len(prefix) > 0 {
+			return append(prefix, []byte(line)...)
 		}
 		return []byte(line)
 	}
 	rewritten := reader.renamer.rewriteFrame(raw)
 	if rewritten == nil {
 		// The whole event was an upstream tool call the caller cannot execute.
+		// Its event: line is dropped with it.
+		reader.eventLine = nil
 		return reader.renamer.drainBefore()
 	}
 	var out []byte
@@ -330,8 +357,15 @@ func (reader *renameStreamReader) rewriteLine(line string) []byte {
 	} else {
 		out = []byte("data: " + string(rewritten) + terminator)
 	}
-	if before := reader.renamer.drainBefore(); len(before) > 0 {
-		return append(before, out...)
+	// A queued event (a rewritten document flushed before this line) must come
+	// first; the current event's own label follows it, then the data line.
+	prefix := reader.renamer.drainBefore()
+	if len(reader.eventLine) > 0 {
+		prefix = append(prefix, reader.eventLine...)
+		reader.eventLine = nil
+	}
+	if len(prefix) > 0 {
+		return append(prefix, out...)
 	}
 	return out
 }
@@ -588,7 +622,7 @@ func (renamer *streamToolRenamer) rewriteResponsesArgs(raw string) ([]byte, bool
 			}
 			encoded, err := json.Marshal(event)
 			if err == nil {
-				renamer.before = append(renamer.before, append(append([]byte("data: "), encoded...), '\n', '\n'))
+				renamer.before = append(renamer.before, append(append([]byte("event: response.function_call_arguments.delta\ndata: "), encoded...), '\n', '\n'))
 			}
 			state.buffer.Reset()
 		}
