@@ -115,7 +115,7 @@ func OfficialToolCandidates(officialName string) []string {
 	case "write":
 		return []string{"Write"}
 	case "patch":
-		return []string{"Patch"}
+		return []string{"Patch", "apply_patch"}
 	default:
 		return nil
 	}
@@ -227,6 +227,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	}
 	declaredNames := make([]string, 0, len(items))
 	clientSchemas := map[string]map[string]bool{}
+	passthrough := map[string]bool{}
 	for _, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -235,6 +236,16 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 		if name, ok := renamableToolName(protocol, entry); ok {
 			declaredNames = append(declaredNames, name)
 			if props := toolPropertySet(protocol, entry); len(props) > 0 {
+				clientSchemas[name] = props
+			}
+		}
+	}
+	if protocol == wire.Responses {
+		builtinNames, builtinSchemas := responsesBuiltinTools(items)
+		for _, name := range builtinNames {
+			declaredNames = append(declaredNames, name)
+			passthrough[name] = true
+			if props := builtinSchemas[name]; len(props) > 0 {
 				clientSchemas[name] = props
 			}
 		}
@@ -276,7 +287,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	shaped = append(shaped, officialToolset(protocol, v1)...)
 	payload["tools"] = shaped
 	officialNames := officialToolNames(v1)
-	bindOfficialToolAliases(renames, declaredNames, officialNames)
+	bindOfficialToolAliases(renames, declaredNames, officialNames, passthrough)
 	bindOfficialArgRenames(renames, officialNames, clientSchemas)
 	renames.SetDeclared(declaredNames)
 	renames.SetManifest(officialNames)
@@ -284,6 +295,9 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	for _, name := range declaredNames {
 		if wireName, ok := renames.Wire(name); ok {
 			declared[name] = wireName
+		} else if passthrough[name] {
+			// A declared built-in tool keeps its own name on the wire.
+			declared[name] = name
 		}
 	}
 	sanitizeToolHistory(payload, protocol, declared, renames, officialToolNameSet(v1))
@@ -291,12 +305,18 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	return renames, true
 }
 
-func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialNames []string) {
+func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialNames []string, passthrough map[string]bool) {
+	known := func(name string) bool {
+		if _, exists := renames.Wire(name); exists {
+			return true
+		}
+		return passthrough[name]
+	}
 	for _, official := range officialNames {
 		// A client that declares the official spelling verbatim is already the
 		// tool the model calls; bind it without a rename-candidate guess.
 		for _, declared := range declaredNames {
-			if _, exists := renames.Wire(declared); !exists {
+			if !known(declared) {
 				continue
 			}
 			if strings.EqualFold(declared, official) {
@@ -309,7 +329,7 @@ func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialN
 		}
 		candidates := OfficialToolCandidates(official)
 		for _, declared := range declaredNames {
-			if _, exists := renames.Wire(declared); !exists {
+			if !known(declared) {
 				continue
 			}
 			for _, candidate := range candidates {
@@ -323,6 +343,57 @@ func bindOfficialToolAliases(renames *wire.ToolRenames, declaredNames, officialN
 			}
 		}
 	}
+}
+
+// responsesBuiltinTools returns the names and schemas of the built-in Responses
+// tools a caller can execute. They are not function tools, so the shaping layer
+// leaves their definitions untouched, but the reply-side filter must still know
+// the caller offered them.
+func responsesBuiltinTools(items []any) ([]string, map[string]map[string]bool) {
+	var names []string
+	schemas := map[string]map[string]bool{}
+	add := func(name string, props map[string]bool) {
+		if name == "" {
+			return
+		}
+		names = append(names, name)
+		if len(props) > 0 {
+			schemas[name] = props
+		}
+	}
+	for _, raw := range items {
+		entry, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		switch jsonutil.StringAt(entry, "type") {
+		case "shell":
+			add("shell", builtinPropertySet("command", "timeout_ms", "working_directory", "max_output_tokens"))
+		case "apply_patch":
+			add("apply_patch", builtinPropertySet("input", "operation"))
+		case "namespace":
+			for _, rawSub := range jsonutil.SliceAt(entry, "tools") {
+				sub, ok := rawSub.(map[string]any)
+				if !ok {
+					continue
+				}
+				props := parametersPropertySet(jsonutil.MapAt(sub, "parameters"))
+				if len(props) == 0 {
+					props = toolPropertySet(wire.Responses, sub)
+				}
+				add(jsonutil.StringAt(sub, "name"), props)
+			}
+		}
+	}
+	return names, schemas
+}
+
+func builtinPropertySet(names ...string) map[string]bool {
+	set := make(map[string]bool, len(names))
+	for _, name := range names {
+		set[name] = true
+	}
+	return set
 }
 
 // toolPropertySet returns the parameter names a declared tool's schema lists,
@@ -404,6 +475,7 @@ func officialArgRenames(official string, props map[string]bool) []wire.ArgRename
 		rename("newString", "new_string")
 		rename("replaceAll", "replace_all")
 	case "shell", "bash":
+		rename("workdir", "working_directory")
 		drop("workdir")
 	case "patch":
 		rename("patchText", "input")
