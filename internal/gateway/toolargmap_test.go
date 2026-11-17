@@ -37,7 +37,7 @@ func shapedChat(t *testing.T, tools ...map[string]any) *wire.ToolRenames {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 		"tools":    items,
 	}
-	renames, ok := renameAndCompleteTools(body, wire.Chat, false)
+	renames, ok := renameAndCompleteTools(body, wire.Chat, false, "")
 	if !ok {
 		t.Fatal("shaping failed")
 	}

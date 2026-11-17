@@ -54,7 +54,7 @@ func shapedResponses(t *testing.T, tools ...map[string]any) *wire.ToolRenames {
 		"input": []any{map[string]any{"type": "message", "role": "user", "content": "hi"}},
 		"tools": items,
 	}
-	renames, ok := renameAndCompleteTools(body, wire.Responses, false)
+	renames, ok := renameAndCompleteTools(body, wire.Responses, false, "")
 	if !ok {
 		t.Fatal("shaping failed")
 	}

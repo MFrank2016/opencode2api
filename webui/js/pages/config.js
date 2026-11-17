@@ -1,15 +1,23 @@
 // Page: 配置中心 — masked config editing with validation, hot reload and reveal.
-import { api } from "../api.js";
-import { loadConfig, loadDebugModels } from "../data.js";
+import { api, hasSession } from "../api.js";
 import * as store from "../store.js";
 import { t, onChange } from "../i18n.js";
 import { $, $$, bindTabs, el, openDialog, toast } from "../ui.js";
+import {
+  fillProxies,
+  initProxies,
+  lockProxies,
+  proxyInputs,
+  resetProxies,
+  stopChecks,
+} from "./proxies.js";
 
 // A long proxy list is rendered collapsed: the first CHIP_RENDER_LIMIT chips
 // plus a toggle. A single flex-wrap row with thousands of chips is what froze
 // the config page on large pools.
 const CHIP_RENDER_LIMIT = 100;
 const expandedChips = new Set();
+let mutation = null;
 
 function renderChips(name) {
   const host = $(`#${name}-chips`);
@@ -18,26 +26,43 @@ function renderChips(name) {
   const expanded = expandedChips.has(name);
   const visible = expanded ? items : items.slice(0, CHIP_RENDER_LIMIT);
   visible.forEach((item) => {
-    const remove = el("button", { type: "button", title: t("移除", "common.remove"), text: "×" });
+    const remove = el("button", {
+      type: "button",
+      title: t("移除", "common.remove"),
+      text: "×",
+    });
     const chip = el("span", { class: "chip", dataset: { id: item.id } });
     remove.addEventListener("click", () => chip.remove());
     chip.append(el("span", { text: item.display }), remove);
     host.append(chip);
   });
   if (items.length > visible.length)
-    host.append(chipToggle(`config.chips.expand`, `展开全部（共 ${items.length} 个）`, items.length, () => {
-      expandedChips.add(name);
-      renderChips(name);
-    }));
+    host.append(
+      chipToggle(
+        `config.chips.expand`,
+        `展开全部（共 ${items.length} 个）`,
+        items.length,
+        () => {
+          expandedChips.add(name);
+          renderChips(name);
+        },
+      ),
+    );
   else if (expanded)
-    host.append(chipToggle(`config.chips.collapse`, "收起", null, () => {
-      expandedChips.delete(name);
-      renderChips(name);
-    }));
+    host.append(
+      chipToggle(`config.chips.collapse`, "收起", null, () => {
+        expandedChips.delete(name);
+        renderChips(name);
+      }),
+    );
 }
 
 function chipToggle(key, fallback, count, onClick) {
-  const props = { type: "button", class: "chip chip-toggle", text: t(fallback, key, count) };
+  const props = {
+    type: "button",
+    class: "chip chip-toggle",
+    text: t(fallback, key, count),
+  };
   if (count != null) props.dataset = { count };
   const button = el("button", props);
   button.addEventListener("click", onClick);
@@ -61,6 +86,7 @@ function renderRestartNotice(value) {
 }
 
 function secretInputs(name) {
+  if (name === "proxies") return proxyInputs();
   const kept = [...$(`#${name}-chips`).children]
     .filter((node) => node.dataset.id !== undefined)
     .map((node) => ({ id: node.dataset.id }));
@@ -93,12 +119,20 @@ function fillConfig(value) {
   $("#c-attempts").value = value.retry.max_attempts;
   $("#c-timeout").value = value.retry.timeout_seconds;
   $("#c-refresh").value = value.models.refresh_seconds;
-  $("#c-protocols").value = JSON.stringify(value.models.protocols || {}, null, 2);
+  $("#c-protocols").value = JSON.stringify(
+    value.models.protocols || {},
+    null,
+    2,
+  );
   $("#c-free-only").checked = !!value.models.free_only;
   $("#c-active-probes").checked = !!value.models.active_probes;
   const reasoning = value.reasoning || {};
   $("#c-reasoning-effort").value = reasoning.effort || "";
-  $("#c-reasoning-by-model").value = JSON.stringify(reasoning.effort_by_model || {}, null, 2);
+  $("#c-reasoning-by-model").value = JSON.stringify(
+    reasoning.effort_by_model || {},
+    null,
+    2,
+  );
   $("#c-idle").value = value.performance.max_idle_conns;
   $("#c-idle-host").value = value.performance.max_idle_conns_per_host;
   $("#c-max-host").value = value.performance.max_conns_per_host;
@@ -106,18 +140,43 @@ function fillConfig(value) {
   $("#c-connect").value = value.performance.connect_timeout_seconds;
   $("#c-cooldown").value = value.performance.failure_cooldown_seconds;
   $("#c-attempt-timeout").value = value.performance.attempt_timeout_seconds;
-  $("#c-first-event-timeout").value = value.performance.first_event_timeout_seconds || 0;
+  $("#c-first-event-timeout").value =
+    value.performance.first_event_timeout_seconds || 0;
   $("#c-level").value = value.logging.level;
   $("#c-ring").value = value.logging.ring_size;
   $("#c-dump-bodies").checked = !!value.logging.dump_request_bodies;
-  ["server_keys", "zen_keys", "go_keys", "proxies"].forEach(renderChips);
+  ["server_keys", "zen_keys", "go_keys"].forEach(renderChips);
+  fillProxies(value.proxies || []);
   renderRestartNotice(value);
+}
+
+function lockConfig(value) {
+  lockProxies(value);
+  $$("#config-form .sticky-actions button").forEach(
+    (button) => (button.disabled = value),
+  );
+}
+
+function currentMutation(operation) {
+  return mutation === operation && hasSession();
+}
+
+async function refreshDebug(operation) {
+  const value = await api("/api/debug/models", {
+    signal: operation.controller.signal,
+  });
+  if (!currentMutation(operation)) return;
+  if (value.last_inference) store.set("lastPlayground", value.last_inference);
+  store.set("debug", value);
 }
 
 async function save(event) {
   event.preventDefault();
   const current = store.get("config");
-  if (!current) return;
+  if (!current || mutation || !hasSession()) return;
+  const operation = { controller: new AbortController() };
+  mutation = operation;
+  lockConfig(true);
   try {
     const update = {
       listen: $("#c-listen").value,
@@ -135,8 +194,16 @@ async function save(event) {
       proxies: secretInputs("proxies"),
       proxyfile: $("#c-proxyfile").value,
       prefer: $("#c-prefer").value,
-      upstream: { ...current.upstream, zen: $("#c-up-zen").value, go: $("#c-up-go").value },
-      retry: { ...current.retry, max_attempts: numberValue("#c-attempts"), timeout_seconds: numberValue("#c-timeout") },
+      upstream: {
+        ...current.upstream,
+        zen: $("#c-up-zen").value,
+        go: $("#c-up-go").value,
+      },
+      retry: {
+        ...current.retry,
+        max_attempts: numberValue("#c-attempts"),
+        timeout_seconds: numberValue("#c-timeout"),
+      },
       models: {
         ...current.models,
         refresh_seconds: numberValue("#c-refresh"),
@@ -175,12 +242,19 @@ async function save(event) {
       identity: { ...current.identity },
       proxy_bindings: current.proxy_bindings,
     };
-    const result = await api("/api/config", { method: "PUT", body: JSON.stringify(update) });
+    const result = await api("/api/config", {
+      method: "PUT",
+      body: JSON.stringify(update),
+      signal: operation.controller.signal,
+    });
+    if (!currentMutation(operation)) return;
+    fillProxies(result.config.proxies || [], true);
     store.set("config", result.config);
-    ["server_keys", "zen_keys", "go_keys", "proxies"].forEach(
+    ["server_keys", "zen_keys", "go_keys"].forEach(
       (name) => ($(`#${name}-new`).value = ""),
     );
-    await loadDebugModels();
+    await refreshDebug(operation);
+    if (!currentMutation(operation)) return;
     toast(
       result.result.restart_required
         ? t(
@@ -191,27 +265,57 @@ async function save(event) {
         : t("配置已保存并立即应用", "toast.config.saved"),
     );
   } catch (error) {
-    toast(error.message, true);
+    if (currentMutation(operation) && error.name !== "AbortError")
+      toast(error.message, true);
+  } finally {
+    if (mutation === operation) {
+      mutation = null;
+      lockConfig(false);
+    }
   }
 }
 
 async function reload() {
+  if (mutation || !hasSession()) return;
+  const operation = { controller: new AbortController() };
+  mutation = operation;
+  lockConfig(true);
   try {
-    const result = await api("/api/config/reload", { method: "POST", body: "{}" });
-    await loadConfig();
-    await loadDebugModels();
+    const result = await api("/api/config/reload", {
+      method: "POST",
+      body: "{}",
+      signal: operation.controller.signal,
+    });
+    if (!currentMutation(operation)) return;
+    const value = await api("/api/config", {
+      signal: operation.controller.signal,
+    });
+    if (!currentMutation(operation)) return;
+    fillProxies(value.proxies || [], true);
+    store.set("config", value);
+    await refreshDebug(operation);
+    if (!currentMutation(operation)) return;
     toast(
       result.restart_required
         ? t("磁盘配置已重载，监听字段需重启", "toast.config.reloadedRestart")
         : t("磁盘配置已重载", "toast.config.reloaded"),
     );
   } catch (error) {
-    toast(error.message, true);
+    if (currentMutation(operation) && error.name !== "AbortError")
+      toast(error.message, true);
+  } finally {
+    if (mutation === operation) {
+      mutation = null;
+      lockConfig(false);
+    }
   }
 }
 
 function reveal() {
-  const input = el("input", { type: "password", autocomplete: "current-password" });
+  const input = el("input", {
+    type: "password",
+    autocomplete: "current-password",
+  });
   const submit = async (close) => {
     try {
       const values = await api("/api/config/reveal", {
@@ -252,9 +356,19 @@ export default {
   id: "config",
   title: "配置中心",
   sub: "验证后原子保存，并热应用可变字段。",
+  hide: stopChecks,
+  reset() {
+    mutation?.controller.abort();
+    mutation = null;
+    lockConfig(false);
+    resetProxies();
+  },
   init() {
     store.on("config", fillConfig);
-    bindTabs($("#page-config"));
+    initProxies();
+    bindTabs($("#page-config"), (id) => {
+      if (id !== "proxies") stopChecks();
+    });
     $("#config-form").addEventListener("submit", save);
     $("#reload-config").addEventListener("click", reload);
     $("#reveal").addEventListener("click", reveal);
@@ -262,10 +376,16 @@ export default {
       const value = store.get("config");
       if (value) renderRestartNotice(value);
       // Update chip tooltips in place so pending unsaved chip removals survive a language switch.
-      $$(".chips .chip > button").forEach((button) => (button.title = t("移除", "common.remove")));
+      $$(".chips .chip > button").forEach(
+        (button) => (button.title = t("移除", "common.remove")),
+      );
       $$(".chip-toggle").forEach((node) => {
         node.textContent = node.dataset.count
-          ? t(`展开全部（共 ${node.dataset.count} 个）`, "config.chips.expand", node.dataset.count)
+          ? t(
+              `展开全部（共 ${node.dataset.count} 个）`,
+              "config.chips.expand",
+              node.dataset.count,
+            )
           : t("收起", "config.chips.collapse");
       });
     });

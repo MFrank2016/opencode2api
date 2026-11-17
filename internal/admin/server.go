@@ -16,6 +16,7 @@ import (
 	"opencode2api/internal/buildinfo"
 	"opencode2api/internal/config"
 	"opencode2api/internal/gateway"
+	"opencode2api/internal/goauth"
 	"opencode2api/internal/httpx"
 	"opencode2api/internal/telemetry"
 )
@@ -35,6 +36,10 @@ type Server struct {
 	lastInference *DebugInferenceResult
 	quotaMu       sync.Mutex
 	quotaCache    map[string]quotaCacheEntry
+	goAuthMu      sync.Mutex
+	goAuth        map[string]*goAuthAttempt
+	goAuthClient  *goauth.Client
+	proxyChecks   chan struct{}
 }
 
 // New returns a Server for manager, reporting to monitor and logs.
@@ -42,6 +47,8 @@ func New(manager *gateway.RuntimeController, monitor *telemetry.Metrics, logs *t
 	return &Server{
 		manager: manager, monitor: monitor, logs: logs, logger: logger, sessions: make(map[string]adminSession),
 		attempts: make(map[string]loginWindow), debugAttempts: make(map[string]loginWindow),
+		goAuth: make(map[string]*goAuthAttempt), goAuthClient: goauth.NewClient(nil),
+		proxyChecks: make(chan struct{}, 8),
 	}
 }
 
@@ -59,6 +66,7 @@ func (a *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/config", a.authenticate(a.csrf(http.HandlerFunc(a.handlePutConfig))))
 	mux.Handle("POST /api/config/reload", a.authenticate(a.csrf(http.HandlerFunc(a.handleReload))))
 	mux.Handle("POST /api/config/reveal", a.authenticate(a.csrf(http.HandlerFunc(a.handleReveal))))
+	mux.Handle("POST /api/proxies/check", a.authenticate(a.csrf(http.HandlerFunc(a.handleCheckProxy))))
 	mux.Handle("PUT /api/account", a.authenticate(a.csrf(http.HandlerFunc(a.handleAccount))))
 	mux.Handle("GET /api/monitor", a.authenticate(http.HandlerFunc(a.handleMonitor)))
 	mux.Handle("GET /api/debug/models", a.authenticate(http.HandlerFunc(a.handleDebugModels)))
@@ -70,6 +78,11 @@ func (a *Server) Handler() http.Handler {
 	mux.Handle("PUT /api/rotation", a.authenticate(a.csrf(http.HandlerFunc(a.handleSaveRotation))))
 	mux.Handle("POST /api/rotation/current", a.authenticate(a.csrf(http.HandlerFunc(a.handleSelectRotation))))
 	mux.Handle("GET /api/model-quotas", a.authenticate(http.HandlerFunc(a.handleModelQuotas)))
+	mux.Handle("GET /api/go/auth", a.authenticate(http.HandlerFunc(a.handleGoAuthStatus)))
+	mux.Handle("POST /api/go/auth/start", a.authenticate(a.csrf(http.HandlerFunc(a.handleGoAuthStart))))
+	mux.Handle("POST /api/go/auth/poll", a.authenticate(a.csrf(http.HandlerFunc(a.handleGoAuthPoll))))
+	mux.Handle("DELETE /api/go/auth", a.authenticate(a.csrf(http.HandlerFunc(a.handleGoAuthCancel))))
+	mux.Handle("DELETE /api/go/connection", a.authenticate(a.csrf(http.HandlerFunc(a.handleGoDisconnect))))
 	mux.Handle("GET /api/api-keys", a.authenticate(http.HandlerFunc(a.handleListAPIKeys)))
 	mux.Handle("POST /api/api-keys", a.authenticate(a.csrf(http.HandlerFunc(a.handleCreateAPIKey))))
 	mux.Handle("PATCH /api/api-keys/{id}", a.authenticate(a.csrf(http.HandlerFunc(a.handleUpdateAPIKey))))
@@ -274,6 +287,7 @@ func (a *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	candidate := config.Config{
 		ServerKeyMetadata: current.ServerKeyMetadata,
 		Rotation:          current.Rotation,
+		GoSubscription:    current.GoSubscription,
 		Listen:            update.Listen, ServerKeys: serverKeys, ZenKeys: zenKeys, GoKeys: goKeys, Anonymous: update.Anonymous, Warp: warp, Proxies: proxies, ProxyFile: update.ProxyFile,
 		ProxyBindings: proxyBindings,
 		Upstream:      upstream, Retry: retry, Models: models, Performance: performance, Logging: logging, Prefer: update.Prefer,
@@ -282,7 +296,24 @@ func (a *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		Metrics:   metrics,
 		Identity:  identity,
 	}
-	result, err := a.manager.Apply(candidate, true)
+	result, err := a.manager.Update(func(latest *config.Config) error {
+		if !a.goAuthSessionValid(goAuthOwner(r), *latest) {
+			return errors.New("management session is no longer active")
+		}
+		candidate.GoSubscription = latest.GoSubscription
+		candidate.ServerKeyMetadata = latest.ServerKeyMetadata
+		candidate.Rotation = latest.Rotation
+		candidate.WebUI.Username = latest.WebUI.Username
+		candidate.WebUI.PasswordHash = latest.WebUI.PasswordHash
+		if update.Reasoning == nil {
+			candidate.Reasoning = latest.Reasoning
+		}
+		if update.ProxyBindings == nil {
+			candidate.ProxyBindings = latest.ProxyBindings
+		}
+		*latest = candidate
+		return nil
+	})
 	if err != nil {
 		a.logger.Warn("configuration update rejected", "component", "config", "event", "config_rejected", "error", err)
 		writeAdminError(w, http.StatusBadRequest, "configuration_rejected", err.Error())
