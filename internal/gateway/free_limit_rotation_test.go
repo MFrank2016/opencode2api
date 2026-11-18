@@ -87,6 +87,66 @@ func newRotatingGateway(t *testing.T, rotation bool, steps []responseStep, proxy
 	}
 }
 
+// newPooledGateway builds a gateway whose single exit is a rotating proxy
+// pool (#pool), the shape of one rotator entry that draws a fresh exit IP per
+// connection. Retry.MaxAttempts is set so the anonymous walk is allowed to
+// redraw from that pool instead of stopping after one node.
+func newPooledGateway(t *testing.T, steps []responseStep) *Gateway {
+	t.Helper()
+	seq := &sharedSequence{steps: steps}
+	transports := &proxyTransports{}
+	proxy := &proxyTransport{
+		index:  0,
+		name:   "pool-a",
+		pool:   true,
+		client: &http.Client{Transport: seq},
+		bun:    &http.Client{Transport: seq},
+	}
+	proxy.healthy.Store(true)
+	transports.items = append(transports.items, proxy)
+	cfg := config.Config{}
+	cfg.Upstream.Anonymous = "http://anonymous.test"
+	cfg.Performance.FreeLimitRotation = true
+	cfg.Retry.MaxAttempts = 16
+	return &Gateway{
+		cfg:        cfg,
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transports: transports,
+		anonymous:  anonymousPool(true, transports, 15*time.Second, anonymousBackoff{}),
+		catalog:    models.Catalog(config.TierZen, nil),
+	}
+}
+
+// A rotating proxy pool (#pool) hands out a new exit IP on every connection,
+// so an exhausted-allowance 429 describes only the IP that attempt happened to
+// draw, not the pool. The exit must not be cooled for the Retry-After window
+// (that would remove the pool from the cursor and fail the whole request);
+// instead the walk redraws from the pool and succeeds on a fresh IP.
+func TestFreeLimitOnPooledExitRedrawsInsteadOfCoolingPool(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Retry-After", "3600")
+	steps := []responseStep{
+		{http.StatusTooManyRequests, freeLimitBody, header},
+		{http.StatusOK, `{"ok":true}`, nil},
+	}
+	g := newPooledGateway(t, steps)
+	ctx := WithDiagnosticRequest(context.Background())
+
+	resp, err, attempts := g.doAnonymousUpstream(ctx, rotatingRoute(), rotatingBodies(), rotatingIDs(), 0)
+	if err != nil {
+		t.Fatalf("doAnonymousUpstream error = %v, want a redraw from the pool", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %v, want 200 from the redrawn exit", resp)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (exhausted IP, then a fresh one)", attempts)
+	}
+	if g.transports.items[0].freeLimitBlocked(time.Now()) {
+		t.Fatal("rotating pool exit was cooled; the pool must stay in the cursor")
+	}
+}
+
 func rotatingBodies() map[config.Tier][]byte {
 	return map[config.Tier][]byte{
 		config.TierZen: []byte(`{"model":"test-free","messages":[{"role":"user","content":"hi"}]}`),

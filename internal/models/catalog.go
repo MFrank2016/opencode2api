@@ -90,6 +90,9 @@ type ModelCatalog struct {
 	// aliases maps a client-facing name to a catalog model. Single level only:
 	// a target that is itself an alias is treated as a plain (missing) name.
 	aliases map[string]string
+	// blocked holds the model IDs hidden from discovery and routing by
+	// models.blocked, even when the upstream catalog still advertises them.
+	blocked map[string]bool
 	// maxOutputOverrides replaces the advertised maximum output for the named
 	// models, for the same reason as contextOverrides: the catalog understates
 	// the free tier's output budget.
@@ -381,6 +384,29 @@ func (c *ModelCatalog) SetAliases(aliases map[string]string) {
 	}
 }
 
+// SetBlocked replaces the model IDs hidden from discovery and routing. Empty
+// names are dropped and the list is copied, so callers may keep mutating their
+// own. An alias is blocked when its target is blocked.
+func (c *ModelCatalog) SetBlocked(models []string) {
+	blocked := make(map[string]bool, len(models))
+	for _, model := range models {
+		if model = strings.TrimSpace(model); model != "" {
+			blocked[model] = true
+		}
+	}
+	c.mu.Lock()
+	c.blocked = blocked
+	c.mu.Unlock()
+}
+
+// Blocked reports whether models.blocked names model, or names the target of an
+// alias for it.
+func (c *ModelCatalog) Blocked(model string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.blocked[c.aliasLocked(model)]
+}
+
 // aliasLocked maps a client-facing name to its target. The caller holds the
 // read lock.
 func (c *ModelCatalog) aliasLocked(model string) string {
@@ -412,6 +438,9 @@ func (c *ModelCatalog) Route(model string, hasZenKeys, hasGoKeys, hasAnonymous b
 func (c *ModelCatalog) routeLocked(model string, hasZenKeys, hasGoKeys, hasAnonymous bool) (Route, error) {
 	if c.availability != nil && c.availability.Disabled(model) {
 		return Route{}, fmt.Errorf("model %q is disabled after a failed availability check; restore it in the WebUI or wait for the next probe", model)
+	}
+	if c.blocked[model] {
+		return Route{}, fmt.Errorf("model %q is blocked by models.blocked", model)
 	}
 	if err := c.freeOnlyErrorLocked(model); err != nil {
 		return Route{}, err
@@ -521,6 +550,9 @@ func (c *ModelCatalog) RouteForTier(model string, tier config.Tier, hasZenKeys, 
 	model = c.aliasLocked(model)
 	if c.availability != nil && c.availability.Disabled(model) {
 		return Route{}, fmt.Errorf("model %q is disabled after a failed availability check", model)
+	}
+	if c.blocked[model] {
+		return Route{}, fmt.Errorf("model %q is blocked by models.blocked", model)
 	}
 	if err := c.freeOnlyErrorLocked(model); err != nil {
 		return Route{}, err

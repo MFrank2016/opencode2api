@@ -209,6 +209,10 @@ type ModelsConfig struct {
 	// Aliases maps a client-facing model name to a catalog model, so a client
 	// can ask for a short name (deepseek-v4-flash) that routes to the real one.
 	Aliases map[string]string `json:"aliases,omitempty"`
+	// Blocked lists model IDs that must not be exposed or routed even while the
+	// upstream catalog still advertises them. Operators use it to retire a
+	// deprecated model before the upstream delists it.
+	Blocked []string `json:"blocked,omitempty"`
 	// ActiveProbes enables background active inference requests for free model
 	// health checks. When false (default), availability is learned passively
 	// from actual user requests, eliminating quota consumption from synthetic probes.
@@ -610,6 +614,7 @@ func Normalize(path string, cfg Config) (Config, error) {
 			return Config{}, fmt.Errorf("models.max_output contains invalid entry %q: %d", model, tokens)
 		}
 	}
+	trimList(&cfg.Models.Blocked)
 	if err := normalizeReasoning(&cfg); err != nil {
 		return Config{}, err
 	}
@@ -757,6 +762,7 @@ func Clone(cfg Config) Config {
 		}
 		cfg.Models.MaxOutput = maxOutput
 	}
+	cfg.Models.Blocked = append([]string(nil), cfg.Models.Blocked...)
 	if cfg.Reasoning.EffortByModel != nil {
 		efforts := make(map[string]string, len(cfg.Reasoning.EffortByModel))
 		for model, effort := range cfg.Reasoning.EffortByModel {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sort"
@@ -38,6 +39,9 @@ func (g *Gateway) tierOAuth(tier config.Tier) *oauth.Connection {
 }
 
 func (g *Gateway) routeForModel(model string, tier config.Tier) (models.Route, error) {
+	if g.catalog.Blocked(model) {
+		return models.Route{}, fmt.Errorf("model %q is blocked by models.blocked", model)
+	}
 	if g.cfg.GoOAuth == nil && g.cfg.ZenOAuth == nil && !g.catalog.TierPending(config.TierGo) && !g.catalog.TierPending(config.TierZen) {
 		if tier != "" {
 			return g.catalog.RouteForTier(model, tier, g.zenNodes.Len() > 0, g.goNodes.Len() > 0)

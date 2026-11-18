@@ -147,6 +147,7 @@ func New(cfg config.Config, logger *slog.Logger, monitor *telemetry.Metrics, war
 	catalog.SetContextOverrides(cfg.Models.Context)
 	catalog.SetMaxOutputOverrides(cfg.Models.MaxOutput)
 	catalog.SetAliases(cfg.Models.Aliases)
+	catalog.SetBlocked(cfg.Models.Blocked)
 	var identityPool *identity.Pool
 	if cfg.Identity.Enabled {
 		identityPool = identity.NewPool(identity.PoolOptions{
@@ -526,7 +527,7 @@ func (g *Gateway) handleInference(external wire.Protocol) http.HandlerFunc {
 				if meta != nil {
 					meta.Outcome = "client_canceled"
 				}
-				writeClientClosed(w, external, ids.Request)
+				wire.WriteError(w, external, statusClientClosedRequest, "client closed the request before the response was ready", "client_canceled", ids.Request)
 				return
 			}
 			wire.WriteError(w, external, http.StatusBadGateway, "failed to read upstream response", "upstream_error", ids.Request)

@@ -31,9 +31,9 @@ func mergeBlockInto[T any](current T, raw json.RawMessage) (T, error) {
 }
 
 // mergeModelsBlock merges the models block field by field. Scalars keep the
-// current value when omitted; maps and the nested backoff block are replaced
-// when present, so deleting an entry in the editor still deletes it (an
-// explicit null clears the map).
+// current value when omitted; maps and the blocked list are replaced when
+// present, so deleting an entry in the editor still deletes it (an explicit
+// null clears them).
 func mergeModelsBlock(raw json.RawMessage, current config.ModelsConfig) (config.ModelsConfig, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return current, nil
@@ -72,6 +72,9 @@ func mergeModelsBlock(raw json.RawMessage, current config.ModelsConfig) (config.
 		return current, err
 	}
 	if err := replaceMap("aliases", &out.Aliases, func() { out.Aliases = nil }); err != nil {
+		return current, err
+	}
+	if err := replaceMap("blocked", &out.Blocked, func() { out.Blocked = nil }); err != nil {
 		return current, err
 	}
 	if value, ok := fields["anonymous_backoff"]; ok {

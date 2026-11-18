@@ -467,6 +467,17 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 	if node == nil || node.proxy == nil {
 		return
 	}
+	// A rotating proxy pool (#pool) draws a fresh exit IP per connection, so
+	// this 429 describes only the IP this attempt happened to get, not the
+	// pool. Cooling the node would remove the pool from the cursor for the
+	// whole Retry-After window (up to a day) and fail every request that
+	// followed, even though the next redraw would likely land on a healthy IP.
+	// Leave it in the cursor: the outer walk redraws from the pool, bounded by
+	// retry.max_attempts. Static exits keep the cooldown, since reusing them
+	// would just replay the same exhausted IP.
+	if node.proxy.pool {
+		return
+	}
 	delay := 15 * time.Minute
 	if resp != nil {
 		if retryAfter := parseRetryAfter(resp.Header.Get("Retry-After")); retryAfter > 0 {

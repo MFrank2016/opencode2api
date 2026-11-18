@@ -72,3 +72,21 @@ func TestMergeModelsBlockReplacesSubmittedMaps(t *testing.T) {
 		t.Fatalf("explicit null aliases should clear the map, got %+v", got.Aliases)
 	}
 }
+
+func TestMergeModelsBlockReplacesBlockedList(t *testing.T) {
+	current := config.ModelsConfig{Blocked: []string{"a-free"}}
+	got, err := mergeModelsBlock(json.RawMessage(`{"blocked":["b-free"]}`), current)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if len(got.Blocked) != 1 || got.Blocked[0] != "b-free" {
+		t.Fatalf("blocked = %v, want exactly b-free", got.Blocked)
+	}
+	cleared, err := mergeModelsBlock(json.RawMessage(`{"blocked":null}`), current)
+	if err != nil {
+		t.Fatalf("merge null: %v", err)
+	}
+	if cleared.Blocked != nil {
+		t.Fatalf("explicit null blocked should clear the list, got %+v", cleared.Blocked)
+	}
+}
