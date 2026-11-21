@@ -755,6 +755,13 @@ func responseItemKey(payload, item map[string]any) string {
 	return ""
 }
 
+// chatCallKey returns the identity one streamed Chat call uses across frames.
+// The choice prefix keeps completions that restart their tool indices apart;
+// the call index, then id, then array position identifies the call itself.
+func chatCallKey(choiceIndex any, call map[string]any, callIndex int) string {
+	return fmt.Sprint(choiceIndex) + "\x00" + fmt.Sprint(jsonutil.FirstAny(call["index"], jsonutil.StringAt(call, "id"), callIndex))
+}
+
 // rewriteChatFrame rewrites the tool names of one Chat chunk. Tool calls are
 // keyed by index, then id, then array position, and each name fragment is fed
 // through applyNameFragment so a name split across chunks is restored as a
@@ -787,7 +794,7 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 				}
 				// Tool indices restart at zero in each choice. Keeping the choice
 				// in the key prevents one completion from consuming another's name.
-				key := fmt.Sprint(choiceIndex) + "\x00" + fmt.Sprint(jsonutil.FirstAny(call["index"], jsonutil.StringAt(call, "id"), callIndex))
+				key := chatCallKey(choiceIndex, call, callIndex)
 				state := renamer.toolState(key)
 				state.callIndex = jsonutil.FirstAny(call["index"], callIndex)
 				state.choiceIndex = choiceIndex
@@ -848,7 +855,7 @@ func (renamer *streamToolRenamer) rewriteChatFrame(raw string) []byte {
 					kept := make([]any, 0, len(rawCalls))
 					for callIndex, rawCall := range rawCalls {
 						call, _ := rawCall.(map[string]any)
-						key := fmt.Sprint(jsonutil.FirstAny(call["index"], jsonutil.StringAt(call, "id"), callIndex))
+						key := chatCallKey(choiceIndex, call, callIndex)
 						state := renamer.tools[key]
 						function, _ := call["function"].(map[string]any)
 						if state != nil && state.dropped {

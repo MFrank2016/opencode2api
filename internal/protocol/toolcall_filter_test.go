@@ -221,6 +221,32 @@ func TestFilterChatStreamKeepsFinishWhenACallSurvives(t *testing.T) {
 	}
 }
 
+// A dropped Chat call may have its name and arguments in separate frames. The
+// argument frame must be withheld too: a tool_calls delta without an id or name
+// leaves the client waiting for a call that can never be named, and the finish
+// frame then fails the whole turn.
+func TestFilterChatStreamDropsArgumentFramesOfDroppedCall(t *testing.T) {
+	renames := NewToolRenames()
+	renames.SetManifest([]string{"execute"})
+	renames.SetFilter(FilterManifestOnly)
+
+	name := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"execute"}}]}}]}` + "\n\n"
+	empty := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{}}]}}]}` + "\n\n"
+	args := `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"command\":\"rm -f /tmp/x\"}"}}]}}]}` + "\n\n"
+	finish := `data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}` + "\n\n"
+	out := readStream(t, name+empty+args+finish+"data: [DONE]\n\n", Chat, renames)
+
+	if strings.Contains(out, "tool_calls") {
+		t.Fatalf("a nameless tool call delta leaked: %s", out)
+	}
+	if strings.Contains(out, `"arguments"`) {
+		t.Fatalf("argument frame of a dropped call leaked: %s", out)
+	}
+	if !strings.Contains(out, `"finish_reason":"stop"`) {
+		t.Fatalf("finish_reason was not downgraded: %s", out)
+	}
+}
+
 func TestFilterAnthropicStreamDropsWholeBlock(t *testing.T) {
 	renames := filterRenames(FilterManifestOnly, []string{"Read"}, []string{"webfetch"})
 	input := strings.Join([]string{
