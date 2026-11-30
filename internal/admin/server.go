@@ -133,6 +133,7 @@ type ConfigView struct {
 	ZenKeys       []SecretView              `json:"zen_keys"`
 	GoKeys        []SecretView              `json:"go_keys"`
 	Anonymous     bool                      `json:"anonymous"`
+	KeysDirect    bool                      `json:"keys_direct"`
 	Warp          config.WarpConfig         `json:"warp"`
 	Proxies       []SecretView              `json:"proxies"`
 	ProxyFile     string                    `json:"proxyfile"`
@@ -175,28 +176,49 @@ type SecretInput struct {
 	Value string `json:"value,omitempty"`
 }
 
+type ModelsUpdate struct {
+	config.ModelsConfig
+	Aliases         *map[string]string `json:"aliases,omitempty"`
+	StripFreeSuffix *bool              `json:"strip_free_suffix,omitempty"`
+}
+
+type LoggingUpdate struct {
+	config.LoggingConfig
+	FilePath *string `json:"file_path,omitempty"`
+}
+
+type WarpUpdate struct {
+	config.WarpConfig
+	ProxyFallback *bool `json:"proxy_fallback,omitempty"`
+}
+
+type RetryUpdate struct {
+	config.RetryConfig
+	StreamResumeEnabled     *bool `json:"stream_resume_enabled,omitempty"`
+	StreamResumeMaxAttempts *int  `json:"stream_resume_max_attempts,omitempty"`
+	StreamResumeTimeout     *int  `json:"stream_resume_timeout,omitempty"`
+}
+
 // ConfigUpdate is the body of PUT /api/config. Secrets carry either a new
 // value or the ID of the existing one. The WebUI username and password are
 // not changed here; they go through /api/account.
 type ConfigUpdate struct {
-	Listen     string        `json:"listen"`
-	ServerKeys []SecretInput `json:"server_keys"`
-	ZenKeys    []SecretInput `json:"zen_keys"`
-	GoKeys     []SecretInput `json:"go_keys"`
-	Anonymous  bool          `json:"anonymous"`
-	// Nested blocks are raw so a partial payload (an older WebUI, or a client
-	// that edits one field) merges over the current configuration instead of
-	// zeroing the fields it omitted.
-	Warp          json.RawMessage   `json:"warp"`
-	Proxies       []SecretInput     `json:"proxies"`
-	ProxyFile     string            `json:"proxyfile"`
-	ProxyBindings map[string]string `json:"proxy_bindings,omitempty"`
-	Upstream      json.RawMessage   `json:"upstream"`
-	Retry         json.RawMessage   `json:"retry"`
-	Models        json.RawMessage   `json:"models"`
-	Performance   json.RawMessage   `json:"performance"`
-	Logging       json.RawMessage   `json:"logging"`
-	Prefer        config.Tier       `json:"prefer"`
+	Listen        string                   `json:"listen"`
+	ServerKeys    []SecretInput            `json:"server_keys"`
+	ZenKeys       []SecretInput            `json:"zen_keys"`
+	GoKeys        []SecretInput            `json:"go_keys"`
+	Anonymous     bool                     `json:"anonymous"`
+	KeysDirect    *bool                    `json:"keys_direct,omitempty"`
+	Warp          WarpUpdate               `json:"warp"`
+	Proxies       []SecretInput            `json:"proxies"`
+	ProxyFile     string                   `json:"proxyfile"`
+	ProxyBindings map[string]string        `json:"proxy_bindings,omitempty"`
+	Upstream      config.UpstreamConfig    `json:"upstream"`
+	Retry         RetryUpdate              `json:"retry"`
+	Models        ModelsUpdate             `json:"models"`
+	Performance   config.PerformanceConfig `json:"performance"`
+	Logging       LoggingUpdate            `json:"logging"`
+	Prefer        config.Tier              `json:"prefer"`
 	// A pointer distinguishes an omitted field (legacy clients should keep the
 	// current reasoning configuration) from an explicit empty object (clear it).
 	Reasoning *config.ReasoningConfig `json:"reasoning,omitempty"`
@@ -250,36 +272,6 @@ func (a *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if update.ProxyBindings != nil {
 		proxyBindings = update.ProxyBindings
 	}
-	warp, err := mergeBlockInto(current.Warp, update.Warp)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_warp", err.Error())
-		return
-	}
-	upstream, err := mergeBlockInto(current.Upstream, update.Upstream)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_upstream", err.Error())
-		return
-	}
-	retry, err := mergeBlockInto(current.Retry, update.Retry)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_retry", err.Error())
-		return
-	}
-	models, err := mergeModelsBlock(update.Models, current.Models)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_models", err.Error())
-		return
-	}
-	performance, err := mergeBlockInto(current.Performance, update.Performance)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_performance", err.Error())
-		return
-	}
-	logging, err := mergeBlockInto(current.Logging, update.Logging)
-	if err != nil {
-		writeAdminError(w, http.StatusBadRequest, "invalid_logging", err.Error())
-		return
-	}
 	metrics, err := mergeBlockInto(current.Metrics, update.Metrics)
 	if err != nil {
 		writeAdminError(w, http.StatusBadRequest, "invalid_metrics", err.Error())
@@ -295,9 +287,10 @@ func (a *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		Rotation:          current.Rotation,
 		GoOAuth:           current.GoOAuth,
 		ZenOAuth:          current.ZenOAuth,
-		Listen:            update.Listen, ServerKeys: serverKeys, ZenKeys: zenKeys, GoKeys: goKeys, Anonymous: update.Anonymous, Warp: warp, Proxies: proxies, ProxyFile: update.ProxyFile,
+		Listen:            update.Listen, ServerKeys: serverKeys, ZenKeys: zenKeys, GoKeys: goKeys, Anonymous: update.Anonymous, Warp: update.Warp.WarpConfig, Proxies: proxies, ProxyFile: update.ProxyFile,
 		ProxyBindings: proxyBindings,
-		Upstream:      upstream, Retry: retry, Models: models, Performance: performance, Logging: logging, Prefer: update.Prefer,
+		KeysDirect:    current.KeysDirect,
+		Upstream:      update.Upstream, Retry: update.Retry.RetryConfig, Models: update.Models.ModelsConfig, Performance: update.Performance, Logging: update.Logging.LoggingConfig, Prefer: update.Prefer,
 		Reasoning: reasoning,
 		WebUI:     config.WebUIConfig{Enabled: update.WebUI.Enabled, Listen: update.WebUI.Listen, Username: current.WebUI.Username, PasswordHash: current.WebUI.PasswordHash, SessionTTLMinutes: update.WebUI.SessionTTLMinutes},
 		Metrics:   metrics,
@@ -311,6 +304,38 @@ func (a *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		candidate.ZenOAuth = latest.ZenOAuth
 		candidate.ServerKeyMetadata = latest.ServerKeyMetadata
 		candidate.Rotation = latest.Rotation
+		candidate.Warp.ProxyFallback = latest.Warp.ProxyFallback
+		if update.Warp.ProxyFallback != nil {
+			candidate.Warp.ProxyFallback = *update.Warp.ProxyFallback
+		}
+		candidate.Retry.StreamResumeEnabled = latest.Retry.StreamResumeEnabled
+		if update.Retry.StreamResumeEnabled != nil {
+			candidate.Retry.StreamResumeEnabled = *update.Retry.StreamResumeEnabled
+		}
+		candidate.Retry.StreamResumeMaxAttempts = latest.Retry.StreamResumeMaxAttempts
+		if update.Retry.StreamResumeMaxAttempts != nil {
+			candidate.Retry.StreamResumeMaxAttempts = *update.Retry.StreamResumeMaxAttempts
+		}
+		candidate.Retry.StreamResumeTimeout = latest.Retry.StreamResumeTimeout
+		if update.Retry.StreamResumeTimeout != nil {
+			candidate.Retry.StreamResumeTimeout = *update.Retry.StreamResumeTimeout
+		}
+		candidate.KeysDirect = latest.KeysDirect
+		if update.KeysDirect != nil {
+			candidate.KeysDirect = *update.KeysDirect
+		}
+		candidate.Models.Aliases = latest.Models.Aliases
+		if update.Models.Aliases != nil {
+			candidate.Models.Aliases = *update.Models.Aliases
+		}
+		candidate.Models.StripFreeSuffix = latest.Models.StripFreeSuffix
+		if update.Models.StripFreeSuffix != nil {
+			candidate.Models.StripFreeSuffix = *update.Models.StripFreeSuffix
+		}
+		candidate.Logging.FilePath = latest.Logging.FilePath
+		if update.Logging.FilePath != nil {
+			candidate.Logging.FilePath = *update.Logging.FilePath
+		}
 		candidate.WebUI.Username = latest.WebUI.Username
 		candidate.WebUI.PasswordHash = latest.WebUI.PasswordHash
 		if update.Reasoning == nil {
@@ -487,7 +512,7 @@ func (a *Server) configView() ConfigView {
 	upstream.Anonymous = config.RedactURL(upstream.Anonymous)
 	return ConfigView{
 		Listen: cfg.Listen, ServerKeys: maskSecrets(cfg.ServerKeys, false), ZenKeys: maskSecrets(cfg.ZenKeys, false), GoKeys: maskSecrets(cfg.GoKeys, false), Anonymous: cfg.Anonymous, Warp: cfg.Warp,
-		Proxies: maskSecrets(cfg.Proxies, true), ProxyFile: cfg.ProxyFile, ProxyBindings: proxyBindings, Upstream: upstream, Retry: cfg.Retry, Models: cfg.Models,
+		Proxies: maskSecrets(cfg.Proxies, true), ProxyFile: cfg.ProxyFile, ProxyBindings: proxyBindings, KeysDirect: cfg.KeysDirect, Upstream: upstream, Retry: cfg.Retry, Models: cfg.Models,
 		Performance: cfg.Performance, Logging: cfg.Logging, Prefer: cfg.Prefer, Reasoning: cfg.Reasoning,
 		WebUI:     WebUIView{Enabled: cfg.WebUI.Enabled, Listen: cfg.WebUI.Listen, Username: cfg.WebUI.Username, SessionTTLMinutes: cfg.WebUI.SessionTTLMinutes},
 		Effective: EffectiveView{Listen: effective.API, WebUIListen: effective.WebUI, WebUIEnabled: effective.WebUIEnabled},

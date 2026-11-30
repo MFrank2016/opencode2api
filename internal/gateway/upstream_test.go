@@ -197,11 +197,11 @@ func newTierGatewayWithBody(status int, body string, zenKeys, goKeys []string) (
 	}
 	transports := &proxyTransports{items: proxies}
 	cooldown := 15 * time.Second
-	zenNodes, err := nodePool(zenKeys, transports, cooldown, nil)
+	zenNodes, err := nodePool(zenKeys, transports, cooldown, nil, false)
 	if err != nil {
 		return nil, err
 	}
-	goNodes, err := nodePool(goKeys, transports, cooldown, nil)
+	goNodes, err := nodePool(goKeys, transports, cooldown, nil, false)
 	if err != nil {
 		return nil, err
 	}

@@ -263,7 +263,7 @@ func (g *Gateway) refreshProtocolCapabilities(ctx context.Context) (modelcatalog
 		if tried >= maxCapabilityRefreshProxies {
 			break
 		}
-		if proxy == nil || !proxy.healthy.Load() {
+		if proxy == nil || proxy.keysOnly || !proxy.healthy.Load() {
 			continue
 		}
 		tried++

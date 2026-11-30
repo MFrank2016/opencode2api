@@ -58,14 +58,19 @@ func main() {
 	hub := telemetry.LogHub(cfg.Logging.RingSize)
 	redactor := config.SecretRedactor()
 	redactor.Replace(cfg)
-	logger := telemetry.StructuredLogger(level, hub, redactor)
+	logFile := telemetry.NewLogFile()
+	defer logFile.Close()
+	logger := telemetry.StructuredLogger(level, hub, redactor, logFile)
+	if err := logFile.Apply(cfg.LogFilePath(*configPath)); err != nil {
+		logger.Warn("log file path could not be applied; console logging continues", "component", "logging", "event", "log_file_open_failed", "error", err)
+	}
 	monitor := telemetry.Monitor()
 	usagePath := filepath.Join(filepath.Dir(*configPath), "usage.json")
 	if err := monitor.LoadUsage(usagePath); err != nil {
 		logger.Warn("usage snapshot not loaded", "component", "telemetry", "event", "usage_load_failed", "path", usagePath, "error", err)
 	}
 	monitor.StartUsageSaver(ctx, usagePath, time.Minute, logger)
-	manager, err := gateway.RuntimeManager(ctx, *configPath, cfg, logger, monitor, hub, redactor, level)
+	manager, err := gateway.RuntimeManager(ctx, *configPath, cfg, logger, monitor, hub, redactor, level, logFile)
 	if err != nil {
 		logger.Error("failed to initialize runtime", "component", "runtime", "event", "runtime_initialization_failed", "error", err)
 		os.Exit(1)
