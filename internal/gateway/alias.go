@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"opencode2api/internal/config"
@@ -30,11 +29,8 @@ func (g *Gateway) knownModelName(model string) bool {
 }
 
 func (g *Gateway) validateModelAliases() error {
-	for public, model := range g.cfg.Models.Aliases {
-		if public != model && g.knownModelName(public) {
-			return fmt.Errorf("models.aliases public name %q shadows an upstream model ID", public)
-		}
-	}
+	// Explicit aliases may intentionally shadow an upstream model ID so a
+	// short name routes to the real model; config.Normalize rejects cycles.
 	return nil
 }
 
@@ -60,10 +56,12 @@ func (g *Gateway) modelNames(routes []models.Route) modelNames {
 	explicit := make(map[string]bool, len(aliases))
 	for _, public := range aliases {
 		model := g.cfg.Models.Aliases[public]
+		names.resolved[public] = model
+		// An explicit alias wins even when its public name matches an upstream
+		// model; only the listed echo is suppressed so that model keeps its name.
 		if public != model && (available[public] || g.knownModelName(public)) {
 			continue
 		}
-		names.resolved[public] = model
 		if available[model] && !explicit[model] {
 			names.public[model] = public
 			explicit[model] = true
