@@ -130,8 +130,10 @@ def atomic_write(path: str, lines: list[str]) -> bool:
 
 
 def reload_gateway(compose_dir: str, service: str) -> None:
+    # exec+kill, not `docker compose kill`: the kill API persists
+    # HasBeenManuallyStopped, which suppresses auto-start after a host reboot.
     subprocess.run(
-        ["docker", "compose", "kill", "-s", "HUP", service],
+        ["docker", "compose", "exec", "-T", service, "sh", "-c", "kill -HUP 1"],
         cwd=compose_dir,
         check=True,
         stdout=subprocess.DEVNULL,

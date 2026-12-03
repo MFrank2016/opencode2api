@@ -16,7 +16,9 @@ services:
       args:
         VERSION: ${OPENCODE2API_VERSION:-local}
     image: opencode2api:${OPENCODE2API_VERSION:-local}
-    restart: unless-stopped
+    # always, not unless-stopped: the gateway must come back after a host
+    # reboot even if a reload left the "manually stopped" flag set.
+    restart: always
     read_only: true
     security_opt:
       - no-new-privileges:true
