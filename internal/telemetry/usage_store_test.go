@@ -50,6 +50,9 @@ func TestUsageSnapshotRoundTrip(t *testing.T) {
 	if bucket.Requests != 1 || bucket.Success != 1 || bucket.UsageReported != 1 || bucket.Total != 30 {
 		t.Fatalf("history bucket = %+v, want one reported request with 30 tokens", bucket)
 	}
+	if bucket.UsageRequests != 1 || bucket.Models["test-free"].Total != 30 || bucket.Tiers["zen"].Total != 30 {
+		t.Fatalf("history breakdown = %+v, want one routed request across test-free/zen", bucket)
+	}
 }
 
 func TestUsageSnapshotOldVersionHasNoHistory(t *testing.T) {

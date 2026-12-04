@@ -60,7 +60,10 @@ type UsageHistoryBucket struct {
 	Success       uint64    `json:"success"`
 	Errors        uint64    `json:"errors"`
 	UsageReported uint64    `json:"usage_reported"`
+	UsageRequests uint64    `json:"usage_requests"`
 	TokenCounts
+	Models map[string]TokenCounts `json:"models,omitempty"`
+	Tiers  map[string]TokenCounts `json:"tiers,omitempty"`
 }
 
 // UsageHistory is the hourly usage of the last 60 days, oldest first.
@@ -75,7 +78,10 @@ type usageHistoryBucket struct {
 	success       uint64
 	errors        uint64
 	usageReported uint64
+	usageRequests uint64
 	tokens        TokenCounts
+	models        map[string]TokenCounts
+	tiers         map[string]TokenCounts
 }
 
 // UsagePeriod is the token usage of the requests routed to a tier over one
@@ -402,7 +408,9 @@ func (m *Metrics) Record(endpoint string, status int, duration time.Duration, me
 	bucket.statuses[fmt.Sprint(status)]++
 	historyBucket := &m.history[hour%usageHistoryRetentionHours]
 	if historyBucket.hour != hour {
-		*historyBucket = usageHistoryBucket{hour: hour}
+		*historyBucket = usageHistoryBucket{
+			hour: hour, models: map[string]TokenCounts{}, tiers: map[string]TokenCounts{},
+		}
 	}
 	historyBucket.requests++
 	if success {
@@ -431,6 +439,9 @@ func (m *Metrics) Record(endpoint string, status int, duration time.Duration, me
 				historyBucket.usageReported++
 			}
 			addTokenCounts(&historyBucket.tokens, tokens)
+			historyBucket.usageRequests++
+			addTokenMap(historyBucket.models, meta.Model, tokens)
+			addTokenMap(historyBucket.tiers, meta.Tier, tokens)
 			addTokenMap(m.lifetimeUsage.Models, meta.Model, tokens)
 			addTokenMap(m.lifetimeUsage.Tiers, meta.Tier, tokens)
 			addTokenMap(bucket.usageSessions, meta.Session, tokens)
@@ -575,6 +586,14 @@ func (m *Metrics) UsageHistory() UsageHistory {
 	return UsageHistory{RetentionDays: usageHistoryRetentionHours / 24, Hourly: m.usageHistoryLocked()}
 }
 
+func copyTokenCountsMap(source map[string]TokenCounts) map[string]TokenCounts {
+	result := make(map[string]TokenCounts, len(source))
+	for key, value := range source {
+		result[key] = value
+	}
+	return result
+}
+
 func (m *Metrics) usageHistoryLocked() []UsageHistoryBucket {
 	nowHour := time.Now().Unix() / 3600
 	result := make([]UsageHistoryBucket, 0)
@@ -590,7 +609,10 @@ func (m *Metrics) usageHistoryLocked() []UsageHistoryBucket {
 			Success:       bucket.success,
 			Errors:        bucket.errors,
 			UsageReported: bucket.usageReported,
+			UsageRequests: bucket.usageRequests,
 			TokenCounts:   bucket.tokens,
+			Models:        copyTokenCountsMap(bucket.models),
+			Tiers:         copyTokenCountsMap(bucket.tiers),
 		})
 	}
 	return result

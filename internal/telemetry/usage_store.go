@@ -123,7 +123,10 @@ func (m *Metrics) LoadUsage(path string) error {
 			success:       entry.Success,
 			errors:        entry.Errors,
 			usageReported: entry.UsageReported,
+			usageRequests: entry.UsageRequests,
 			tokens:        entry.TokenCounts,
+			models:        copyTokenCountsMap(entry.Models),
+			tiers:         copyTokenCountsMap(entry.Tiers),
 		}
 	}
 	m.mu.Unlock()
