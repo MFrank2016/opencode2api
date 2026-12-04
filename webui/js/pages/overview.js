@@ -4,7 +4,7 @@ import { $, bindTabs, el, emptyRow, formatNumber, timeOnly } from "../ui.js";
 import { t, onChange } from "../i18n.js";
 
 const RESOURCE_PAGE_SIZE = 50;
-const resourcePager = { proxies: { page: 1 }, keys: { page: 1 } };
+const resourcePager = { proxy: { page: 1 }, key: { page: 1 } };
 
 function paginateResources(name, items) {
   const state = resourcePager[name];
@@ -89,7 +89,7 @@ function renderResources(resources) {
   const allProxies = resources.proxies || [];
   const proxies = $("#proxy-table");
   proxies.replaceChildren();
-  paginateResources("proxies", allProxies).forEach((proxy) => {
+  paginateResources("proxy", allProxies).forEach((proxy) => {
     proxies.append(
       el("tr", {}, [
         el("td", { text: proxy.address }),
@@ -135,7 +135,7 @@ function renderResources(resources) {
     );
   }
   const allKeys = resources.keys || [];
-  paginateResources("keys", allKeys).forEach((key) => {
+  paginateResources("key", allKeys).forEach((key) => {
     keys.append(
       el("tr", {}, [
         el("td", { text: key.id }),
@@ -273,10 +273,10 @@ export default {
   sub: "运行指标、Token 用量与资源状态。",
   init() {
     bindTabs($("#page-overview"));
-    $("#overview-proxy-prev").addEventListener("click", () => changeResourcePage("proxies", -1));
-    $("#overview-proxy-next").addEventListener("click", () => changeResourcePage("proxies", 1));
-    $("#overview-key-prev").addEventListener("click", () => changeResourcePage("keys", -1));
-    $("#overview-key-next").addEventListener("click", () => changeResourcePage("keys", 1));
+    $("#overview-proxy-prev").addEventListener("click", () => changeResourcePage("proxy", -1));
+    $("#overview-proxy-next").addEventListener("click", () => changeResourcePage("proxy", 1));
+    $("#overview-key-prev").addEventListener("click", () => changeResourcePage("key", -1));
+    $("#overview-key-next").addEventListener("click", () => changeResourcePage("key", 1));
     store.on("monitor", render);
     store.on("config", renderChecklist);
     onChange(render);
