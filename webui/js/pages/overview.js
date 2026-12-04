@@ -227,15 +227,24 @@ function zeroUsage() {
 }
 
 function selectedHours() {
-  const count = usageState.range === "1d" ? 24 : HISTORY_DAYS[usageState.range] * 24;
-  const nowHour = Math.floor(Date.now() / 3600000) * 3600000;
   const byHour = new Map();
   for (const bucket of usageState.history?.hourly || []) {
     byHour.set(Math.floor(new Date(bucket.hour).getTime() / 3600000) * 3600000, bucket);
   }
   const hours = [];
-  for (let i = count - 1; i >= 0; i--) {
-    const timestamp = nowHour - i * 3600000;
+  if (usageState.range === "1d") {
+    const nowHour = Math.floor(Date.now() / 3600000) * 3600000;
+    for (let i = 23; i >= 0; i--) hours.push({ timestamp: nowHour - i * 3600000, bucket: byHour.get(nowHour - i * 3600000) });
+    return hours;
+  }
+  const days = HISTORY_DAYS[usageState.range];
+  const start = new Date();
+  start.setHours(0, 0, 0, 0);
+  start.setDate(start.getDate() - (days - 1));
+  const end = new Date(start);
+  end.setDate(end.getDate() + days);
+  for (let timestamp = Math.floor(start.getTime() / 3600000) * 3600000; timestamp < end.getTime(); timestamp += 3600000) {
+    if (timestamp < start.getTime()) continue;
     hours.push({ timestamp, bucket: byHour.get(timestamp) });
   }
   return hours;
