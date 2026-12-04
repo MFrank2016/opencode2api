@@ -3,6 +3,32 @@ import * as store from "../store.js";
 import { $, bindTabs, el, emptyRow, formatNumber, timeOnly } from "../ui.js";
 import { t, onChange } from "../i18n.js";
 
+const RESOURCE_PAGE_SIZE = 50;
+const resourcePager = { proxies: { page: 1 }, keys: { page: 1 } };
+
+function paginateResources(name, items) {
+  const state = resourcePager[name];
+  const total = items.length;
+  const pages = Math.max(1, Math.ceil(total / RESOURCE_PAGE_SIZE));
+  state.page = Math.min(Math.max(1, state.page), pages);
+  $(`#overview-${name}-page`).textContent = t(
+    `第 ${state.page} / ${pages} 页 · 共 ${total} 条`,
+    "diag.pager.info",
+    state.page,
+    pages,
+    total,
+  );
+  $(`#overview-${name}-prev`).disabled = state.page <= 1;
+  $(`#overview-${name}-next`).disabled = state.page >= pages;
+  return items.slice((state.page - 1) * RESOURCE_PAGE_SIZE, state.page * RESOURCE_PAGE_SIZE);
+}
+
+function changeResourcePage(name, delta) {
+  resourcePager[name].page += delta;
+  const monitor = store.get("monitor");
+  if (monitor) renderResources(monitor.resources);
+}
+
 function renderChecklist() {
   const config = store.get("config");
   const monitor = store.get("monitor");
@@ -60,9 +86,10 @@ function renderChecklist() {
 }
 
 function renderResources(resources) {
+  const allProxies = resources.proxies || [];
   const proxies = $("#proxy-table");
   proxies.replaceChildren();
-  (resources.proxies || []).forEach((proxy) => {
+  paginateResources("proxies", allProxies).forEach((proxy) => {
     proxies.append(
       el("tr", {}, [
         el("td", { text: proxy.address }),
@@ -107,7 +134,8 @@ function renderResources(resources) {
       ]),
     );
   }
-  (resources.keys || []).forEach((key) => {
+  const allKeys = resources.keys || [];
+  paginateResources("keys", allKeys).forEach((key) => {
     keys.append(
       el("tr", {}, [
         el("td", { text: key.id }),
@@ -245,6 +273,10 @@ export default {
   sub: "运行指标、Token 用量与资源状态。",
   init() {
     bindTabs($("#page-overview"));
+    $("#overview-proxy-prev").addEventListener("click", () => changeResourcePage("proxies", -1));
+    $("#overview-proxy-next").addEventListener("click", () => changeResourcePage("proxies", 1));
+    $("#overview-key-prev").addEventListener("click", () => changeResourcePage("keys", -1));
+    $("#overview-key-next").addEventListener("click", () => changeResourcePage("keys", 1));
     store.on("monitor", render);
     store.on("config", renderChecklist);
     onChange(render);
