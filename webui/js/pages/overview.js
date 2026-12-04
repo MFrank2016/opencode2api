@@ -231,10 +231,9 @@ function historyPoints(range) {
   }
   const points = [];
   if (range === "24h") {
-    const now = new Date();
-    now.setMinutes(0, 0, 0);
+    const nowHour = Math.floor(Date.now() / 3600000) * 3600000;
     for (let i = 23; i >= 0; i--) {
-      const timestamp = now.getTime() - i * 3600000;
+      const timestamp = nowHour - i * 3600000;
       const bucket = byHour.get(timestamp) || {};
       points.push({
         label: timeOnly(timestamp),
