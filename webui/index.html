@@ -371,9 +371,7 @@
                     Token 总量
                   </div>
                   <div id="u-total" class="metric-value">—</div>
-                  <div class="metric-note" data-i18n="usage.hour">
-                    最近 60 分钟
-                  </div>
+                  <div id="u-window" class="metric-note">最近 60 分钟</div>
                 </div>
                 <div class="metric">
                   <div class="metric-label" data-i18n="usage.cached">
@@ -398,63 +396,26 @@
                 <div class="section-head">
                   <div>
                     <h2 class="section-title" data-i18n="usage.trend.title">
-                      每分钟 Token 趋势
+                      用量趋势
                     </h2>
                     <p class="section-caption" data-i18n="usage.trend.caption">
-                      最近 60 分钟；悬停查看输入、输出与总量。
+                      按所选时间跨度；悬停查看请求数与输入、输出、总量。
                     </p>
                   </div>
+                  <select
+                    id="usage-range"
+                    aria-label="时间跨度"
+                    data-i18n-attr="aria-label:usage.range.label"
+                  >
+                    <option value="1h" selected data-i18n="usage.range.1h">1 小时</option>
+                    <option value="1d" data-i18n="usage.range.1d">1 天</option>
+                    <option value="7d" data-i18n="usage.range.7d">7 天</option>
+                    <option value="30d" data-i18n="usage.range.30d">30 天</option>
+                    <option value="60d" data-i18n="usage.range.60d">60 天</option>
+                  </select>
                 </div>
                 <div id="usage-trend" class="trend"></div>
                 <div id="usage-trend-meta" class="trend-meta"></div>
-              </section>
-              <section class="section">
-                <div class="section-head">
-                  <div>
-                    <h2 class="section-title" data-i18n="usage.history.title">
-                      历史用量
-                    </h2>
-                    <p
-                      class="section-caption"
-                      data-i18n="usage.history.caption"
-                    >
-                      最近 60
-                      天；按本地时间聚合，悬停查看请求数与输入、输出、总量。
-                    </p>
-                  </div>
-                  <div class="tabs" id="usage-history-ranges">
-                    <button
-                      class="tab"
-                      data-range="24h"
-                      data-i18n="usage.history.range.24h"
-                    >
-                      24 小时
-                    </button>
-                    <button
-                      class="tab active"
-                      data-range="7d"
-                      data-i18n="usage.history.range.7d"
-                    >
-                      7 天
-                    </button>
-                    <button
-                      class="tab"
-                      data-range="30d"
-                      data-i18n="usage.history.range.30d"
-                    >
-                      30 天
-                    </button>
-                    <button
-                      class="tab"
-                      data-range="60d"
-                      data-i18n="usage.history.range.60d"
-                    >
-                      60 天
-                    </button>
-                  </div>
-                </div>
-                <div id="usage-history" class="trend"></div>
-                <div id="usage-history-meta" class="trend-meta"></div>
               </section>
               <div class="split">
                 <section class="section">

@@ -202,7 +202,7 @@ export function promptDialog({
 // Tab strip wiring: [data-tab] buttons toggle [data-panel] panels and report
 // the active id.
 export function bindTabs(page, onSwitch) {
-  const buttons = $$(".tabs .tab:not([data-range])", page);
+  const buttons = $$(".tabs .tab", page);
   const panels = $$("[data-panel]", page);
   const activate = (id) => {
     for (const button of buttons) {
