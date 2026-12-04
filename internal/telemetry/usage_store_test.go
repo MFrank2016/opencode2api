@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -40,6 +41,58 @@ func TestUsageSnapshotRoundTrip(t *testing.T) {
 	}
 	if usage, ok := snap.Usage.Lifetime.ServerKeys["key-a"]; !ok || usage.Requests != 1 {
 		t.Fatalf("server key usage = %+v, want key-a/1", usage)
+	}
+	history := restored.UsageHistory()
+	if history.RetentionDays != 60 || len(history.Hourly) != 1 {
+		t.Fatalf("history = %+v, want one hour over 60 days", history)
+	}
+	bucket := history.Hourly[0]
+	if bucket.Requests != 1 || bucket.Success != 1 || bucket.UsageReported != 1 || bucket.Total != 30 {
+		t.Fatalf("history bucket = %+v, want one reported request with 30 tokens", bucket)
+	}
+}
+
+func TestUsageSnapshotOldVersionHasNoHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	data, err := json.Marshal(map[string]any{"version": 1, "total": 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := Monitor()
+	if err := m.LoadUsage(path); err != nil {
+		t.Fatalf("load v1: %v", err)
+	}
+	if got := m.Snapshot().Lifetime.Total; got != 5 {
+		t.Fatalf("lifetime total = %d, want 5", got)
+	}
+	if got := m.UsageHistory().Hourly; len(got) != 0 {
+		t.Fatalf("history = %+v, want empty", got)
+	}
+}
+
+func TestUsageHistoryDropsExpiredHours(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "usage.json")
+	state := persistedUsage{Version: usageSnapshotVersion, History: []UsageHistoryBucket{
+		{Hour: time.Now().UTC().Add(-61 * 24 * time.Hour), Requests: 7},
+		{Hour: time.Now().UTC().Truncate(time.Hour), Requests: 3},
+	}}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := Monitor()
+	if err := m.LoadUsage(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	hourly := m.UsageHistory().Hourly
+	if len(hourly) != 1 || hourly[0].Requests != 3 {
+		t.Fatalf("history = %+v, want only the recent hour with 3 requests", hourly)
 	}
 }
 

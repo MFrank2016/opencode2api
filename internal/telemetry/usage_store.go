@@ -12,19 +12,20 @@ import (
 
 // usageSnapshotVersion is the on-disk format of the lifetime counters. Bump it
 // when a change makes an older file unsafe to load.
-const usageSnapshotVersion = 1
+const usageSnapshotVersion = 2
 
 // persistedUsage is the part of Metrics that survives a restart: lifetime
-// request counters, token usage and per-server-key usage. The minute buckets and
-// the recent-request rings are intentionally not persisted; they only describe
-// the last hour of the current process.
+// request counters, token usage, per-server-key usage and 60 days of hourly
+// history. The minute buckets and the recent-request rings are intentionally
+// not persisted; they only describe the last hour of the current process.
 type persistedUsage struct {
-	Version         int         `json:"version"`
-	Total           uint64      `json:"total"`
-	Success         uint64      `json:"success"`
-	Errors          uint64      `json:"errors"`
-	FreeLimitEvents uint64      `json:"free_limit_events"`
-	Usage           UsagePeriod `json:"usage"`
+	Version         int                  `json:"version"`
+	Total           uint64               `json:"total"`
+	Success         uint64               `json:"success"`
+	Errors          uint64               `json:"errors"`
+	FreeLimitEvents uint64               `json:"free_limit_events"`
+	Usage           UsagePeriod          `json:"usage"`
+	History         []UsageHistoryBucket `json:"history"`
 }
 
 // SaveUsage writes the lifetime counters to path atomically (temporary file in
@@ -43,6 +44,7 @@ func (m *Metrics) SaveUsage(path string) error {
 		Errors:          m.errors.Load(),
 		FreeLimitEvents: m.freeLimitEvents.Load(),
 		Usage:           m.lifetimeUsage,
+		History:         m.usageHistoryLocked(),
 	}
 	// Marshal under the lock: the maps are shared with Record, and copying
 	// them only to marshal outside the lock would double the allocation.
@@ -108,6 +110,22 @@ func (m *Metrics) LoadUsage(path string) error {
 	m.errors.Store(state.Errors)
 	m.freeLimitEvents.Store(state.FreeLimitEvents)
 	m.lifetimeUsage = state.Usage
+	m.history = [usageHistoryRetentionHours]usageHistoryBucket{}
+	nowHour := time.Now().Unix() / 3600
+	for _, entry := range state.History {
+		hour := entry.Hour.Unix() / 3600
+		if hour <= nowHour-usageHistoryRetentionHours || hour > nowHour {
+			continue
+		}
+		m.history[hour%usageHistoryRetentionHours] = usageHistoryBucket{
+			hour:          hour,
+			requests:      entry.Requests,
+			success:       entry.Success,
+			errors:        entry.Errors,
+			usageReported: entry.UsageReported,
+			tokens:        entry.TokenCounts,
+		}
+	}
 	m.mu.Unlock()
 	return nil
 }

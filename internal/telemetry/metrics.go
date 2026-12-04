@@ -50,6 +50,34 @@ type TokenCounts struct {
 	Total     uint64 `json:"total_tokens"`
 }
 
+// usageHistoryRetentionHours is 60 days of UTC hours kept in the ring.
+const usageHistoryRetentionHours = 60 * 24
+
+// UsageHistoryBucket is one UTC hour of the persisted usage history.
+type UsageHistoryBucket struct {
+	Hour          time.Time `json:"hour"`
+	Requests      uint64    `json:"requests"`
+	Success       uint64    `json:"success"`
+	Errors        uint64    `json:"errors"`
+	UsageReported uint64    `json:"usage_reported"`
+	TokenCounts
+}
+
+// UsageHistory is the hourly usage of the last 60 days, oldest first.
+type UsageHistory struct {
+	RetentionDays int                  `json:"retention_days"`
+	Hourly        []UsageHistoryBucket `json:"hourly"`
+}
+
+type usageHistoryBucket struct {
+	hour          int64
+	requests      uint64
+	success       uint64
+	errors        uint64
+	usageReported uint64
+	tokens        TokenCounts
+}
+
 // UsagePeriod is the token usage of the requests routed to a tier over one
 // period. Coverage is the share of those Requests whose usage the upstream
 // Reported.
@@ -286,6 +314,7 @@ type Metrics struct {
 	freeLimitEvents atomic.Uint64
 	mu              sync.Mutex
 	buckets         [60]metricBucket
+	history         [usageHistoryRetentionHours]usageHistoryBucket
 	lifetimeUsage   UsagePeriod
 	sessionSeen     map[string]int64
 	attemptLifetime AttemptAggregate
@@ -345,7 +374,9 @@ func (m *Metrics) Record(endpoint string, status int, duration time.Duration, me
 	} else {
 		m.errors.Add(1)
 	}
-	minute := time.Now().Unix() / 60
+	now := time.Now()
+	minute := now.Unix() / 60
+	hour := now.Unix() / 3600
 	m.mu.Lock()
 	bucket := &m.buckets[minute%60]
 	if bucket.minute != minute {
@@ -369,6 +400,16 @@ func (m *Metrics) Record(endpoint string, status int, duration time.Duration, me
 	bucket.histogram[index]++
 	bucket.endpoints[endpoint]++
 	bucket.statuses[fmt.Sprint(status)]++
+	historyBucket := &m.history[hour%usageHistoryRetentionHours]
+	if historyBucket.hour != hour {
+		*historyBucket = usageHistoryBucket{hour: hour}
+	}
+	historyBucket.requests++
+	if success {
+		historyBucket.success++
+	} else {
+		historyBucket.errors++
+	}
 	if meta != nil {
 		if meta.Model != "" {
 			bucket.models[meta.Model]++
@@ -386,6 +427,10 @@ func (m *Metrics) Record(endpoint string, status int, duration time.Duration, me
 			addTokenCounts(&m.lifetimeUsage.Tokens, tokens)
 			addTokenMap(bucket.usageModels, meta.Model, tokens)
 			addTokenMap(bucket.usageTiers, meta.Tier, tokens)
+			if meta.UsageReported {
+				historyBucket.usageReported++
+			}
+			addTokenCounts(&historyBucket.tokens, tokens)
 			addTokenMap(m.lifetimeUsage.Models, meta.Model, tokens)
 			addTokenMap(m.lifetimeUsage.Tiers, meta.Tier, tokens)
 			addTokenMap(bucket.usageSessions, meta.Session, tokens)
@@ -521,6 +566,34 @@ type MetricSeries struct {
 	ReasoningTokens uint64    `json:"reasoning_tokens"`
 	TotalTokens     uint64    `json:"total_tokens"`
 	UsageReported   uint64    `json:"usage_reported"`
+}
+
+// UsageHistory returns the persisted hourly usage of the last 60 days.
+func (m *Metrics) UsageHistory() UsageHistory {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return UsageHistory{RetentionDays: usageHistoryRetentionHours / 24, Hourly: m.usageHistoryLocked()}
+}
+
+func (m *Metrics) usageHistoryLocked() []UsageHistoryBucket {
+	nowHour := time.Now().Unix() / 3600
+	result := make([]UsageHistoryBucket, 0)
+	for offset := int64(usageHistoryRetentionHours - 1); offset >= 0; offset-- {
+		hour := nowHour - offset
+		bucket := &m.history[hour%usageHistoryRetentionHours]
+		if bucket.hour != hour {
+			continue
+		}
+		result = append(result, UsageHistoryBucket{
+			Hour:          time.Unix(hour*3600, 0).UTC(),
+			Requests:      bucket.requests,
+			Success:       bucket.success,
+			Errors:        bucket.errors,
+			UsageReported: bucket.usageReported,
+			TokenCounts:   bucket.tokens,
+		})
+	}
+	return result
 }
 
 // ServerKeyUsage returns per-server-key usage for the lifetime and the last
