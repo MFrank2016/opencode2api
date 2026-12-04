@@ -332,14 +332,16 @@ function renderTrend(points) {
   });
   const axis = $("#usage-axis");
   axis.replaceChildren();
-  const step = usageState.range === "1h" ? 10 : usageState.range === "1d" ? 4 : Math.ceil(series.length / 7);
-  const indices = new Set([0, series.length - 1]);
-  for (let i = 0; i < series.length; i += step) indices.add(i);
-  for (const index of [...indices].sort((a, b) => a - b)) {
-    const label = el("span", { text: series[index].tick || series[index].label });
-    label.style.left = `${series.length > 1 ? (index / (series.length - 1)) * 100 : 0}%`;
-    label.style.transform = index === 0 ? "translateX(0)" : index === series.length - 1 ? "translateX(-100%)" : "translateX(-50%)";
-    axis.append(label);
+  if (series.length) {
+    const step = usageState.range === "1h" ? 10 : usageState.range === "1d" ? 4 : Math.ceil(series.length / 7);
+    const indices = new Set([0, series.length - 1]);
+    for (let i = 0; i < series.length; i += step) indices.add(i);
+    for (const index of [...indices].sort((a, b) => a - b)) {
+      const label = el("span", { text: series[index].tick || series[index].label });
+      label.style.left = `${series.length > 1 ? (index / (series.length - 1)) * 100 : 0}%`;
+      label.style.transform = index === 0 ? "translateX(0)" : index === series.length - 1 ? "translateX(-100%)" : "translateX(-50%)";
+      axis.append(label);
+    }
   }
   $("#usage-trend-meta").textContent = series.length
     ? t(
