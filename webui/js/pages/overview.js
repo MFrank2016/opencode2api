@@ -2,7 +2,7 @@
 import * as store from "../store.js";
 import { $, bindTabs, el, emptyRow, formatNumber, timeOnly } from "../ui.js";
 import { api } from "../api.js";
-import { t, onChange } from "../i18n.js";
+import { t, dateLocale, onChange } from "../i18n.js";
 
 const RESOURCE_PAGE_SIZE = 50;
 const HISTORY_DAYS = { "7d": 7, "30d": 30, "60d": 60 };
@@ -195,6 +195,10 @@ function rangeLabel() {
   return t({ "1h": "1 小时", "1d": "1 天", "7d": "7 天", "30d": "30 天", "60d": "60 天" }[range], `usage.range.${range}`);
 }
 
+function shortTime(value) {
+  return new Date(value).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 function localDayKey(value) {
   const date = new Date(value);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
@@ -256,7 +260,8 @@ function rangeData(monitor) {
     const usage = monitor.usage?.last_hour || {};
     return {
       points: series.map((point) => ({
-        label: timeOnly(point.minute),
+        label: shortTime(point.minute),
+        tick: shortTime(point.minute),
         requests: point.total || 0,
         input: point.input_tokens || 0,
         output: point.output_tokens || 0,
@@ -277,7 +282,8 @@ function rangeData(monitor) {
     for (const { timestamp, bucket } of hours) {
       const entry = bucket || {};
       points.push({
-        label: timeOnly(timestamp),
+        label: shortTime(timestamp),
+        tick: shortTime(timestamp),
         requests: entry.requests || 0,
         input: entry.input_tokens || 0,
         output: entry.output_tokens || 0,
@@ -289,7 +295,7 @@ function rangeData(monitor) {
     const byDay = new Map();
     for (const { timestamp, bucket } of hours) {
       const key = localDayKey(timestamp);
-      const day = byDay.get(key) || { label: key, requests: 0, input: 0, output: 0, total: 0 };
+      const day = byDay.get(key) || { label: key, tick: key.slice(5), requests: 0, input: 0, output: 0, total: 0 };
       if (bucket) {
         day.requests += bucket.requests || 0;
         day.input += bucket.input_tokens || 0;
@@ -324,6 +330,17 @@ function renderTrend(points) {
     );
     trend.append(bar);
   });
+  const axis = $("#usage-axis");
+  axis.replaceChildren();
+  const step = usageState.range === "1h" ? 10 : usageState.range === "1d" ? 4 : Math.ceil(series.length / 7);
+  const indices = new Set([0, series.length - 1]);
+  for (let i = 0; i < series.length; i += step) indices.add(i);
+  for (const index of [...indices].sort((a, b) => a - b)) {
+    const label = el("span", { text: series[index].tick || series[index].label });
+    label.style.left = `${series.length > 1 ? (index / (series.length - 1)) * 100 : 0}%`;
+    label.style.transform = index === 0 ? "translateX(0)" : index === series.length - 1 ? "translateX(-100%)" : "translateX(-50%)";
+    axis.append(label);
+  }
   $("#usage-trend-meta").textContent = series.length
     ? t(
         `峰值 ${formatNumber(maximum)} tokens / 柱 · 共 ${series.length} 柱`,

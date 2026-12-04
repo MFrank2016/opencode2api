@@ -240,6 +240,24 @@
   filter: drop-shadow(0 0 6px var(--accent-ring));
 }
 
+#usage-range {
+  width: auto;
+  min-width: 120px;
+}
+
+.trend-axis {
+  position: relative;
+  height: 16px;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.trend-axis span {
+  position: absolute;
+  white-space: nowrap;
+}
+
 .trend-meta {
   display: flex;
   justify-content: space-between;
