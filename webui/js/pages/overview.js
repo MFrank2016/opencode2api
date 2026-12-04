@@ -1,10 +1,13 @@
 // Page: 概览 — readiness checklist, metrics, resources and token usage.
 import * as store from "../store.js";
-import { $, bindTabs, el, emptyRow, formatNumber, timeOnly } from "../ui.js";
+import { $, $$, bindTabs, el, emptyRow, formatNumber, timeOnly } from "../ui.js";
+import { api } from "../api.js";
 import { t, onChange } from "../i18n.js";
 
 const RESOURCE_PAGE_SIZE = 50;
+const HISTORY_RANGES = { "24h": 24, "7d": 7 * 24, "30d": 30 * 24, "60d": 60 * 24 };
 const resourcePager = { proxy: { page: 1 }, key: { page: 1 } };
+const historyState = { range: "7d", data: null, loadedAt: 0 };
 
 function paginateResources(name, items) {
   const state = resourcePager[name];
@@ -207,6 +210,111 @@ function renderTrend(metrics) {
     : t("尚无趋势数据", "usage.trend.empty");
 }
 
+function historyRangeLabel() {
+  const range = historyState.range;
+  return t(
+    { "24h": "24 小时", "7d": "7 天", "30d": "30 天", "60d": "60 天" }[range],
+    `usage.history.range.${range}`,
+  );
+}
+
+function localDayKey(value) {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+function historyPoints(range) {
+  const byHour = new Map();
+  for (const bucket of historyState.data?.hourly || []) {
+    const hour = Math.floor(new Date(bucket.hour).getTime() / 3600000) * 3600000;
+    byHour.set(hour, bucket);
+  }
+  const points = [];
+  if (range === "24h") {
+    const now = new Date();
+    now.setMinutes(0, 0, 0);
+    for (let i = 23; i >= 0; i--) {
+      const timestamp = now.getTime() - i * 3600000;
+      const bucket = byHour.get(timestamp) || {};
+      points.push({
+        label: timeOnly(timestamp),
+        requests: bucket.requests || 0,
+        input: bucket.input_tokens || 0,
+        output: bucket.output_tokens || 0,
+        total: bucket.total_tokens || 0,
+      });
+    }
+    return points;
+  }
+  const byDay = new Map();
+  for (const [hour, bucket] of byHour) {
+    const key = localDayKey(hour);
+    const day = byDay.get(key) || { requests: 0, input: 0, output: 0, total: 0 };
+    day.requests += bucket.requests || 0;
+    day.input += bucket.input_tokens || 0;
+    day.output += bucket.output_tokens || 0;
+    day.total += bucket.total_tokens || 0;
+    byDay.set(key, day);
+  }
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  for (let i = HISTORY_RANGES[range] / 24 - 1; i >= 0; i--) {
+    const date = new Date(today);
+    date.setDate(date.getDate() - i);
+    const key = localDayKey(date);
+    points.push({ label: key, ...(byDay.get(key) || { requests: 0, input: 0, output: 0, total: 0 }) });
+  }
+  return points;
+}
+
+function renderUsageHistory() {
+  const host = $("#usage-history");
+  const meta = $("#usage-history-meta");
+  if (!host || !meta) return;
+  const points = historyPoints(historyState.range);
+  const maximum = Math.max(1, ...points.map((point) => point.total));
+  host.replaceChildren();
+  for (const point of points) {
+    const bar = el("div", { class: "trend-bar" });
+    bar.style.height = `${Math.max(2, Math.round((point.total / maximum) * 100))}%`;
+    bar.title = t(
+      `${point.label} · ${formatNumber(point.requests)} 请求 · input ${formatNumber(point.input)} · output ${formatNumber(point.output)} · total ${formatNumber(point.total)}`,
+      "usage.history.bar",
+      point.label,
+      formatNumber(point.requests),
+      formatNumber(point.input),
+      formatNumber(point.output),
+      formatNumber(point.total),
+    );
+    host.append(bar);
+  }
+  const totals = points.reduce(
+    (sum, point) => ({ requests: sum.requests + point.requests, total: sum.total + point.total }),
+    { requests: 0, total: 0 },
+  );
+  const label = historyRangeLabel();
+  meta.textContent = totals.requests
+    ? t(
+        `${label} · 累计 ${formatNumber(totals.total)} tokens · ${formatNumber(totals.requests)} 请求`,
+        "usage.history.meta",
+        label,
+        formatNumber(totals.total),
+        formatNumber(totals.requests),
+      )
+    : t("尚无历史用量数据", "usage.history.empty");
+}
+
+async function loadUsageHistory() {
+  if (Date.now() - historyState.loadedAt < 60000) return;
+  historyState.loadedAt = Date.now();
+  try {
+    historyState.data = await api("/api/usage/history");
+    renderUsageHistory();
+  } catch {
+    historyState.loadedAt = 0;
+  }
+}
+
 function renderUsageModels(usage) {
   const host = $("#usage-models");
   host.replaceChildren();
@@ -277,9 +385,24 @@ export default {
     $("#overview-proxy-next").addEventListener("click", () => changeResourcePage("proxy", 1));
     $("#overview-key-prev").addEventListener("click", () => changeResourcePage("key", -1));
     $("#overview-key-next").addEventListener("click", () => changeResourcePage("key", 1));
+    $$("#usage-history-ranges [data-range]").forEach((button) => {
+      button.addEventListener("click", () => {
+        historyState.range = button.dataset.range;
+        $$("#usage-history-ranges [data-range]").forEach((item) =>
+          item.classList.toggle("active", item === button),
+        );
+        renderUsageHistory();
+      });
+    });
     store.on("monitor", render);
     store.on("config", renderChecklist);
-    onChange(render);
+    onChange(() => {
+      render();
+      renderUsageHistory();
+    });
   },
-  show: render,
+  show() {
+    render();
+    loadUsageHistory();
+  },
 };
