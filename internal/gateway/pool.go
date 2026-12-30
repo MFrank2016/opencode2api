@@ -95,6 +95,15 @@ type anonymousNodes struct {
 	next     atomic.Uint64
 	cooldown time.Duration
 	hasPool  bool
+	// active is the verified exit pool that Next hands out by LRU; candidates
+	// are the non-pool static exits in host-interleaved order used to refill
+	// it, and refill wakes the maintenance loop after an eviction.
+	mu           sync.Mutex
+	active       []*anonymousNode
+	candidates   []*anonymousNode
+	candidatePos int
+	useSeq       uint64
+	refill       chan struct{}
 	// breaker stops the whole lane after repeated failures or when every
 	// exit is under the free tier's IP block: the lane then pauses for
 	// backoff.base, doubling every further trip (one strike per trip) up to
@@ -115,8 +124,14 @@ type anonymousBackoff struct {
 
 type anonymousNode struct {
 	proxy         *proxyTransport
+	index         int
 	failures      atomic.Uint32
 	cooldownUntil atomic.Int64
+	inActive      atomic.Bool
+	lastUsed      atomic.Uint64
+	blacklisted   atomic.Bool
+	verifyAfter   atomic.Int64
+	verifying     atomic.Bool
 }
 
 // anonymousCursor walks the anonymous nodes for one request from start;
@@ -133,11 +148,12 @@ type anonymousCursor struct {
 // anonymousPool builds one anonymous node per proxy transport, or an empty
 // pool when the anonymous tier is disabled.
 func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Duration, backoff anonymousBackoff) *anonymousNodes {
-	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff}
+	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff, refill: make(chan struct{}, 1)}
 	if !enabled || transports == nil {
 		return pool
 	}
 	pool.nodes = make([]*anonymousNode, 0, len(transports.items))
+	statics := make([]*anonymousNode, 0, len(transports.items))
 	for _, proxy := range transports.items {
 		if proxy.keysOnly {
 			continue
@@ -145,8 +161,13 @@ func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Dura
 		if proxy.pool {
 			pool.hasPool = true
 		}
-		pool.nodes = append(pool.nodes, &anonymousNode{proxy: proxy})
+		node := &anonymousNode{proxy: proxy, index: len(pool.nodes)}
+		pool.nodes = append(pool.nodes, node)
+		if !proxy.pool {
+			statics = append(statics, node)
+		}
 	}
+	pool.candidates = interleaveCandidateNodes(statics)
 	return pool
 }
 
