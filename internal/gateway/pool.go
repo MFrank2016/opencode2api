@@ -95,17 +95,6 @@ type anonymousNodes struct {
 	next     atomic.Uint64
 	cooldown time.Duration
 	hasPool  bool
-	// active is the verified exit pool that Next hands out by LRU; candidates
-	// are the non-pool static exits in host-interleaved order used to refill
-	// it, and refill wakes the maintenance loop after an eviction.
-	mu           sync.Mutex
-	active       []*anonymousNode
-	candidates   []*anonymousNode
-	candidatePos int
-	useSeq       uint64
-	refill       chan struct{}
-	// probe overrides the active-pool verification request in tests.
-	probe func(context.Context, *anonymousNode) error
 	// breaker stops the whole lane after repeated failures or when every
 	// exit is under the free tier's IP block: the lane then pauses for
 	// backoff.base, doubling every further trip (one strike per trip) up to
@@ -126,14 +115,8 @@ type anonymousBackoff struct {
 
 type anonymousNode struct {
 	proxy         *proxyTransport
-	index         int
 	failures      atomic.Uint32
 	cooldownUntil atomic.Int64
-	inActive      atomic.Bool
-	lastUsed      atomic.Uint64
-	blacklisted   atomic.Bool
-	verifyAfter   atomic.Int64
-	verifying     atomic.Bool
 }
 
 // anonymousCursor walks the anonymous nodes for one request from start;
@@ -150,12 +133,11 @@ type anonymousCursor struct {
 // anonymousPool builds one anonymous node per proxy transport, or an empty
 // pool when the anonymous tier is disabled.
 func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Duration, backoff anonymousBackoff) *anonymousNodes {
-	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff, refill: make(chan struct{}, 1)}
+	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff}
 	if !enabled || transports == nil {
 		return pool
 	}
 	pool.nodes = make([]*anonymousNode, 0, len(transports.items))
-	statics := make([]*anonymousNode, 0, len(transports.items))
 	for _, proxy := range transports.items {
 		if proxy.keysOnly {
 			continue
@@ -163,13 +145,8 @@ func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Dura
 		if proxy.pool {
 			pool.hasPool = true
 		}
-		node := &anonymousNode{proxy: proxy, index: len(pool.nodes)}
-		pool.nodes = append(pool.nodes, node)
-		if !proxy.pool {
-			statics = append(statics, node)
-		}
+		pool.nodes = append(pool.nodes, &anonymousNode{proxy: proxy})
 	}
-	pool.candidates = interleaveCandidateNodes(statics)
 	return pool
 }
 
@@ -219,14 +196,21 @@ func (p *anonymousNodes) CursorForProxy(proxy *proxyTransport) anonymousCursor {
 	return c
 }
 
-// CursorFor returns a cursor that rotates its fallback start round-robin;
-// the affinity argument is ignored because exits are handed out by LRU from
-// the active pool, with no per-session stickiness.
-func (p *anonymousNodes) CursorFor(_ string) anonymousCursor {
+// CursorFor returns a cursor whose first node is stable for a non-empty
+// affinity key, keeping a conversation on one exit; an empty affinity rotates
+// the starting node round-robin.
+func (p *anonymousNodes) CursorFor(affinity string) anonymousCursor {
 	if p == nil || len(p.nodes) == 0 {
 		return anonymousCursor{pool: p}
 	}
-	start := int((p.next.Add(1) - 1) % uint64(len(p.nodes)))
+	start := 0
+	if affinity == "" {
+		start = int((p.next.Add(1) - 1) % uint64(len(p.nodes)))
+	} else {
+		hash := fnv.New64a()
+		_, _ = hash.Write([]byte(affinity))
+		start = int(hash.Sum64() % uint64(len(p.nodes)))
+	}
 	return anonymousCursor{pool: p, start: start}
 }
 
@@ -372,14 +356,8 @@ func (c *anonymousCursor) Next() *anonymousNode {
 		}
 		return c.pool.nodes[index]
 	}
-	if node := c.pool.nextActive(c.used); node != nil {
-		return node
-	}
 	now := time.Now().UnixNano()
 	isBlocked := func(node *anonymousNode) bool {
-		if node.blacklisted.Load() {
-			return true
-		}
 		if node.proxy == nil {
 			return false
 		}
@@ -513,7 +491,6 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 	until := time.Now().Add(delay)
 	node.proxy.markFreeLimit(until)
 	node.cooldownUntil.Store(until.UnixNano())
-	p.removeActive(node)
 }
 
 // MarkFailure records a failed attempt against one node. A 401 or 403 is a
@@ -525,10 +502,6 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 // errors above.
 func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, err error) {
 	if node == nil || (node.proxy != nil && node.proxy.pool) {
-		return
-	}
-	if isProxyAuthRequired(err) || (resp != nil && resp.StatusCode == http.StatusProxyAuthRequired) {
-		p.blacklist(node)
 		return
 	}
 	// 401 and 403 are request-level rejections (a bad shared credential or an
@@ -548,18 +521,6 @@ func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, e
 		}
 	}
 	node.cooldownUntil.Store(time.Now().Add(delay).UnixNano())
-	p.removeActive(node)
-}
-
-// MarkBlocked records the free tier's IP abuse block and evicts the exit from
-// the active pool immediately, since waiting for the block window would keep
-// handing out an exit that is known to fail.
-func (p *anonymousNodes) MarkBlocked(node *anonymousNode, until time.Time) {
-	if node == nil || node.proxy == nil {
-		return
-	}
-	node.proxy.markBlocked(until)
-	p.removeActive(node)
 }
 
 func (p *proxyTransports) hasHealthy() bool {
@@ -704,46 +665,32 @@ func (p *proxyTransports) CheckHealth(ctx context.Context, target string, timeou
 	return out
 }
 
-// probeProxyRoute sends one GET to target through proxy. Any HTTP response
-// proves the route is reachable, so only a request or transport error returns
-// non-nil.
-func probeProxyRoute(ctx context.Context, proxy *proxyTransport, target string, timeout time.Duration) error {
-	if proxy == nil {
-		return errors.New("proxy is nil")
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, target, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("User-Agent", httpx.V2UserAgent())
-	// Probe with the same client free-model traffic uses. The Bun client
-	// reproduces the official OpenCode client's TLS fingerprint, so a probe
-	// through it measures the path it judges instead of a plain Go TLS
-	// handshake that some origins treat differently.
-	probeClient := proxy.client
-	if proxy.bun != nil {
-		probeClient = proxy.bun
-	}
-	if probeClient == nil {
-		return errors.New("proxy client is nil")
-	}
-	resp, err := probeClient.Do(req)
-	if resp != nil {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		_ = resp.Body.Close()
-	}
-	return err
-}
-
 // checkClaimedProxy sends one GET to target through proxy after the caller
 // has acquired checking, and releases that claim when done. Any HTTP response
 // marks the proxy healthy, a proxy-route failure marks it unhealthy, and any
 // other error leaves the flag as it is.
 func (p *proxyTransports) checkClaimedProxy(ctx context.Context, proxy *proxyTransport, target string, timeout time.Duration) proxyHealthResult {
 	defer proxy.checking.Store(false)
-	err := probeProxyRoute(ctx, proxy, target, timeout)
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, target, nil)
+	if err == nil {
+		req.Header.Set("User-Agent", httpx.V2UserAgent())
+		// Probe with the same client free-model traffic uses. The Bun client
+		// reproduces the official OpenCode client's TLS fingerprint, so a probe
+		// through it measures the path it judges instead of a plain Go TLS
+		// handshake that some origins treat differently.
+		probeClient := proxy.client
+		if proxy.bun != nil {
+			probeClient = proxy.bun
+		}
+		resp, requestErr := probeClient.Do(req)
+		err = requestErr
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}
+	}
 	result := proxyHealthResult{proxy: proxy, err: err, wasHealthy: proxy.healthy.Load()}
 	if err == nil {
 		result.wasHealthy = proxy.healthy.Swap(true)
