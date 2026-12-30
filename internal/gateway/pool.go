@@ -217,21 +217,14 @@ func (p *anonymousNodes) CursorForProxy(proxy *proxyTransport) anonymousCursor {
 	return c
 }
 
-// CursorFor returns a cursor whose first node is stable for a non-empty
-// affinity key, keeping a conversation on one exit; an empty affinity rotates
-// the starting node round-robin.
-func (p *anonymousNodes) CursorFor(affinity string) anonymousCursor {
+// CursorFor returns a cursor that rotates its fallback start round-robin;
+// the affinity argument is ignored because exits are handed out by LRU from
+// the active pool, with no per-session stickiness.
+func (p *anonymousNodes) CursorFor(_ string) anonymousCursor {
 	if p == nil || len(p.nodes) == 0 {
 		return anonymousCursor{pool: p}
 	}
-	start := 0
-	if affinity == "" {
-		start = int((p.next.Add(1) - 1) % uint64(len(p.nodes)))
-	} else {
-		hash := fnv.New64a()
-		_, _ = hash.Write([]byte(affinity))
-		start = int(hash.Sum64() % uint64(len(p.nodes)))
-	}
+	start := int((p.next.Add(1) - 1) % uint64(len(p.nodes)))
 	return anonymousCursor{pool: p, start: start}
 }
 
@@ -377,8 +370,14 @@ func (c *anonymousCursor) Next() *anonymousNode {
 		}
 		return c.pool.nodes[index]
 	}
+	if node := c.pool.nextActive(c.used); node != nil {
+		return node
+	}
 	now := time.Now().UnixNano()
 	isBlocked := func(node *anonymousNode) bool {
+		if node.blacklisted.Load() {
+			return true
+		}
 		if node.proxy == nil {
 			return false
 		}

@@ -54,3 +54,64 @@ func interleaveCandidateNodes(nodes []*anonymousNode) []*anonymousNode {
 	}
 	return out
 }
+
+func (p *anonymousNodes) addActive(node *anonymousNode) bool {
+	if p == nil || node == nil || node.proxy == nil || node.proxy.pool {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if node.blacklisted.Load() || node.inActive.Load() || len(p.active) >= anonymousActivePoolSize {
+		return false
+	}
+	node.inActive.Store(true)
+	p.active = append(p.active, node)
+	return true
+}
+
+func (p *anonymousNodes) nextActive(used []bool) *anonymousNode {
+	if p == nil {
+		return nil
+	}
+	now := time.Now().UnixNano()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var chosen *anonymousNode
+	var least uint64
+	for _, node := range p.active {
+		if node.index < len(used) && used[node.index] {
+			continue
+		}
+		if node.blacklisted.Load() || node.proxy == nil || !node.proxy.healthy.Load() {
+			continue
+		}
+		if node.proxy.blockedUntil.Load() > now || node.proxy.freeLimitUntil.Load() > now || node.cooldownUntil.Load() > now {
+			continue
+		}
+		if chosen == nil {
+			chosen, least = node, node.lastUsed.Load()
+			continue
+		}
+		if used := node.lastUsed.Load(); used < least {
+			chosen, least = node, used
+		}
+	}
+	if chosen == nil {
+		return nil
+	}
+	p.useSeq++
+	chosen.lastUsed.Store(p.useSeq)
+	if chosen.index < len(used) {
+		used[chosen.index] = true
+	}
+	return chosen
+}
+
+func (p *anonymousNodes) activeCount() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.active)
+}
