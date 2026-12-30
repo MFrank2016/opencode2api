@@ -1,11 +1,15 @@
 package gateway
 
 import (
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,5 +199,97 @@ func TestAnonymousEvictionNotifiesRefill(t *testing.T) {
 	case <-pool.refill:
 	default:
 		t.Fatal("eviction did not notify refill")
+	}
+}
+
+func newTestActivePoolGateway(t *testing.T, n int, probe func(context.Context, *anonymousNode) error) (*Gateway, *anonymousNodes, []*anonymousNode) {
+	t.Helper()
+	pool, nodes := newTestAnonymousPool(t, n, 15*time.Second)
+	pool.probe = probe
+	g := &Gateway{anonymous: pool, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return g, pool, nodes
+}
+
+func TestRefillAnonymousPoolFillsToCapAndStops(t *testing.T) {
+	var calls atomic.Int32
+	g, pool, _ := newTestActivePoolGateway(t, anonymousActivePoolSize+5, func(context.Context, *anonymousNode) error {
+		calls.Add(1)
+		return nil
+	})
+	g.refillAnonymousPool(context.Background())
+	if got := pool.activeCount(); got != anonymousActivePoolSize {
+		t.Fatalf("activeCount = %d, want %d", got, anonymousActivePoolSize)
+	}
+	firstCalls := calls.Load()
+	if firstCalls < anonymousActivePoolSize || firstCalls > anonymousActivePoolSize+anonymousVerifyConcurrency {
+		t.Fatalf("probe calls = %d, want %d..%d", firstCalls, anonymousActivePoolSize, anonymousActivePoolSize+anonymousVerifyConcurrency)
+	}
+	g.refillAnonymousPool(context.Background())
+	if got := calls.Load(); got != firstCalls {
+		t.Fatalf("full pool probed again: calls = %d, want %d", got, firstCalls)
+	}
+}
+
+func TestRefillAnonymousPoolBlacklists407(t *testing.T) {
+	var calls atomic.Int32
+	g, pool, nodes := newTestActivePoolGateway(t, 3, nil)
+	pool.probe = func(_ context.Context, node *anonymousNode) error {
+		calls.Add(1)
+		if node == nodes[0] {
+			return &httpx.ProxyConnectError{StatusCode: http.StatusProxyAuthRequired}
+		}
+		return nil
+	}
+	g.refillAnonymousPool(context.Background())
+	if !nodes[0].blacklisted.Load() || nodes[0].inActive.Load() {
+		t.Fatal("407 candidate was not blacklisted and kept out of active pool")
+	}
+	if got := pool.activeCount(); got != 2 {
+		t.Fatalf("activeCount = %d, want 2", got)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("first refill probe calls = %d, want 3", got)
+	}
+	g.refillAnonymousPool(context.Background())
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("second refill probed blacklisted candidate: calls = %d, want 3", got)
+	}
+}
+
+func TestRefillAnonymousPoolSkipsFailedVerificationUntilCooldown(t *testing.T) {
+	var calls atomic.Int32
+	g, pool, nodes := newTestActivePoolGateway(t, 1, func(context.Context, *anonymousNode) error {
+		calls.Add(1)
+		return errors.New("temporary proxy failure")
+	})
+	g.refillAnonymousPool(context.Background())
+	if got := pool.activeCount(); got != 0 {
+		t.Fatalf("activeCount = %d, want 0", got)
+	}
+	if nodes[0].verifyAfter.Load() <= time.Now().UnixNano() {
+		t.Fatal("failed verification did not set verifyAfter cooldown")
+	}
+	g.refillAnonymousPool(context.Background())
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("second refill re-probed cooling candidate: calls = %d, want 1", got)
+	}
+	nodes[0].verifyAfter.Store(time.Now().Add(-time.Second).UnixNano())
+	g.refillAnonymousPool(context.Background())
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expired cooldown was not re-probed: calls = %d, want 2", got)
+	}
+}
+
+func TestRefillAnonymousPoolSkipsCanceledContext(t *testing.T) {
+	var calls atomic.Int32
+	g, pool, _ := newTestActivePoolGateway(t, 1, func(context.Context, *anonymousNode) error {
+		calls.Add(1)
+		return nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.refillAnonymousPool(ctx)
+	if calls.Load() != 0 || pool.activeCount() != 0 {
+		t.Fatalf("canceled refill did work: calls=%d active=%d", calls.Load(), pool.activeCount())
 	}
 }

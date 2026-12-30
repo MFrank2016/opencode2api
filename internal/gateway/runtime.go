@@ -310,6 +310,7 @@ func (m *RuntimeController) start(runtime *gatewayRuntime) {
 	runtimeCtx, cancel := context.WithCancel(m.root)
 	runtime.cancel = cancel
 	runtime.gateway.StartProxyHealthChecks(runtimeCtx)
+	runtime.gateway.StartAnonymousPoolMaintenance(runtimeCtx)
 	runtime.gateway.StartModelRefresh(runtimeCtx)
 }
 
@@ -389,7 +390,6 @@ func (m *RuntimeController) Update(change func(*config.Config) error) (ApplyResu
 // validated and, when required, saved. The new runtime inherits the current
 // catalog state and is started before it is swapped in.
 func (m *RuntimeController) applyLocked(candidate config.Config, persist bool) (ApplyResult, error) {
-
 	current := m.current.Load()
 	hadPlaintextPassword := candidate.WebUI.Password != ""
 	if hadPlaintextPassword {

@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"opencode2api/internal/config"
@@ -170,4 +174,158 @@ func isProxyAuthRequired(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "407 Proxy Authentication Required") ||
 		strings.Contains(msg, "proxy refused CONNECT: HTTP 407")
+}
+
+func (p *anonymousNodes) nextCandidate(now time.Time) *anonymousNode {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.candidates)
+	if n == 0 {
+		return nil
+	}
+	nowNs := now.UnixNano()
+	start := p.candidatePos % n
+	for step := 0; step < n; step++ {
+		idx := (start + step) % n
+		node := p.candidates[idx]
+		if node.inActive.Load() || node.blacklisted.Load() || node.verifyAfter.Load() > nowNs {
+			continue
+		}
+		if node.proxy == nil || !node.proxy.healthy.Load() || node.proxy.blockedUntil.Load() > nowNs || node.proxy.freeLimitUntil.Load() > nowNs || node.cooldownUntil.Load() > nowNs {
+			continue
+		}
+		if !node.verifying.CompareAndSwap(false, true) {
+			continue
+		}
+		p.candidatePos = idx + 1
+		return node
+	}
+	return nil
+}
+
+func (p *anonymousNodes) pruneActive(now time.Time) {
+	if p == nil {
+		return
+	}
+	nowNs := now.UnixNano()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	kept := p.active[:0]
+	for _, node := range p.active {
+		drop := node.blacklisted.Load() || node.proxy == nil || !node.proxy.healthy.Load() ||
+			node.proxy.blockedUntil.Load() > nowNs || node.proxy.freeLimitUntil.Load() > nowNs ||
+			node.cooldownUntil.Load() > nowNs
+		if drop {
+			node.inActive.Store(false)
+			continue
+		}
+		kept = append(kept, node)
+	}
+	for i := len(kept); i < len(p.active); i++ {
+		p.active[i] = nil
+	}
+	p.active = kept
+}
+
+func (g *Gateway) probeAnonymousNode(ctx context.Context, node *anonymousNode) error {
+	if g == nil || g.anonymous == nil || node == nil {
+		return errors.New("anonymous node unavailable")
+	}
+	if probe := g.anonymous.probe; probe != nil {
+		return probe(ctx, node)
+	}
+	return probeProxyRoute(ctx, node.proxy, proxyHealthCheckURL, proxyHealthCheckTimeout)
+}
+
+func (g *Gateway) refillAnonymousPool(ctx context.Context) {
+	if g == nil || g.anonymous == nil || ctx.Err() != nil {
+		return
+	}
+	start := time.Now()
+	p := g.anonymous
+	p.pruneActive(start)
+	if p.activeCount() >= anonymousActivePoolSize {
+		return
+	}
+	logger := g.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var added, blacklisted atomic.Int32
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, anonymousVerifyConcurrency)
+	scanned := 0
+dispatch:
+	for scanned < len(p.candidates) && p.activeCount() < anonymousActivePoolSize {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break dispatch
+		}
+		if ctx.Err() != nil || p.activeCount() >= anonymousActivePoolSize {
+			<-sem
+			break
+		}
+		node := p.nextCandidate(time.Now())
+		if node == nil {
+			<-sem
+			break
+		}
+		scanned++
+		wg.Add(1)
+		go func(node *anonymousNode) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			defer node.verifying.Store(false)
+			err := g.probeAnonymousNode(ctx, node)
+			if err == nil {
+				if p.addActive(node) {
+					added.Add(1)
+				}
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if isProxyAuthRequired(err) {
+				p.blacklist(node)
+				blacklisted.Add(1)
+				logger.Warn("anonymous proxy rejected CONNECT with 407; blacklisted", "component", "proxy", "event", "anonymous_proxy_blacklisted", "proxy", config.RedactURL(node.proxy.name), "status", http.StatusProxyAuthRequired)
+				return
+			}
+			node.verifyAfter.Store(time.Now().Add(anonymousVerifyRetryCooldown).UnixNano())
+		}(node)
+	}
+	wg.Wait()
+	if added.Load() > 0 || blacklisted.Load() > 0 {
+		logger.Info("anonymous active proxy pool refilled", "component", "proxy", "event", "anonymous_pool_refill", "active", p.activeCount(), "added", added.Load(), "blacklisted", blacklisted.Load(), "duration_ms", time.Since(start).Milliseconds())
+	}
+}
+
+// StartAnonymousPoolMaintenance fills and replenishes the verified anonymous
+// exit pool right after startup, then every anonymousPoolMaintenanceInterval
+// and whenever an eviction notifies refill, until ctx is canceled.
+func (g *Gateway) StartAnonymousPoolMaintenance(ctx context.Context) {
+	if g == nil || g.anonymous == nil || len(g.anonymous.candidates) == 0 {
+		return
+	}
+	pool := g.anonymous
+	go func() {
+		g.refillAnonymousPool(ctx)
+		ticker := time.NewTicker(anonymousPoolMaintenanceInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				g.refillAnonymousPool(ctx)
+			case <-pool.refill:
+				g.refillAnonymousPool(ctx)
+			}
+		}
+	}()
 }

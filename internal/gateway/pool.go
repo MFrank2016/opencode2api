@@ -104,6 +104,8 @@ type anonymousNodes struct {
 	candidatePos int
 	useSeq       uint64
 	refill       chan struct{}
+	// probe overrides the active-pool verification request in tests.
+	probe func(context.Context, *anonymousNode) error
 	// breaker stops the whole lane after repeated failures or when every
 	// exit is under the free tier's IP block: the lane then pauses for
 	// backoff.base, doubling every further trip (one strike per trip) up to
@@ -702,32 +704,46 @@ func (p *proxyTransports) CheckHealth(ctx context.Context, target string, timeou
 	return out
 }
 
+// probeProxyRoute sends one GET to target through proxy. Any HTTP response
+// proves the route is reachable, so only a request or transport error returns
+// non-nil.
+func probeProxyRoute(ctx context.Context, proxy *proxyTransport, target string, timeout time.Duration) error {
+	if proxy == nil {
+		return errors.New("proxy is nil")
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", httpx.V2UserAgent())
+	// Probe with the same client free-model traffic uses. The Bun client
+	// reproduces the official OpenCode client's TLS fingerprint, so a probe
+	// through it measures the path it judges instead of a plain Go TLS
+	// handshake that some origins treat differently.
+	probeClient := proxy.client
+	if proxy.bun != nil {
+		probeClient = proxy.bun
+	}
+	if probeClient == nil {
+		return errors.New("proxy client is nil")
+	}
+	resp, err := probeClient.Do(req)
+	if resp != nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		_ = resp.Body.Close()
+	}
+	return err
+}
+
 // checkClaimedProxy sends one GET to target through proxy after the caller
 // has acquired checking, and releases that claim when done. Any HTTP response
 // marks the proxy healthy, a proxy-route failure marks it unhealthy, and any
 // other error leaves the flag as it is.
 func (p *proxyTransports) checkClaimedProxy(ctx context.Context, proxy *proxyTransport, target string, timeout time.Duration) proxyHealthResult {
 	defer proxy.checking.Store(false)
-	checkCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(checkCtx, http.MethodGet, target, nil)
-	if err == nil {
-		req.Header.Set("User-Agent", httpx.V2UserAgent())
-		// Probe with the same client free-model traffic uses. The Bun client
-		// reproduces the official OpenCode client's TLS fingerprint, so a probe
-		// through it measures the path it judges instead of a plain Go TLS
-		// handshake that some origins treat differently.
-		probeClient := proxy.client
-		if proxy.bun != nil {
-			probeClient = proxy.bun
-		}
-		resp, requestErr := probeClient.Do(req)
-		err = requestErr
-		if resp != nil {
-			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-			_ = resp.Body.Close()
-		}
-	}
+	err := probeProxyRoute(ctx, proxy, target, timeout)
 	result := proxyHealthResult{proxy: proxy, err: err, wasHealthy: proxy.healthy.Load()}
 	if err == nil {
 		result.wasHealthy = proxy.healthy.Swap(true)
