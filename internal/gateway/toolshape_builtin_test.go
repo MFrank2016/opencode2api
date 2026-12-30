@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"testing"
 
 	wire "opencode2api/internal/protocol"
@@ -30,7 +31,9 @@ func TestOfficialToolCandidatesCoverClientSpellings(t *testing.T) {
 	}{
 		{"execute", "Bash"},
 		{"bash", "Bash"},
+		{"bash", "shell"},
 		{"shell", "Bash"},
+		{"shell", "shell"},
 		{"patch", "apply_patch"},
 		{"patch", "Patch"},
 		{"subagent", "spawn_agent"},
@@ -114,5 +117,52 @@ func TestResponsesBuiltinOnlyKeepsOfficialCall(t *testing.T) {
 
 	if renames.ShouldDrop("shell") {
 		t.Fatal("built-in-only caller lost the shell call")
+	}
+}
+
+// The v1 key lane appends the official 1.x bash tool while OpenCode 2.x
+// clients declare shell. A bash call must bind to shell instead of being
+// filtered out and silently ending the turn.
+func TestV1ShapedChatBindsBashToClientShell(t *testing.T) {
+	body := map[string]any{
+		"model":    "x",
+		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		"tools":    []any{chatTool("shell", "command", "timeout")},
+	}
+	renames, ok := renameAndCompleteTools(body, wire.Chat, true, "")
+	if !ok {
+		t.Fatal("shaping failed")
+	}
+	renames.SetFilter(wire.FilterManifestOnly)
+	if client, ok := renames.Official("bash"); !ok || client != "shell" {
+		t.Fatalf("official bash bound to %q (%v), want shell", client, ok)
+	}
+	if renames.ShouldDrop("bash") {
+		t.Fatal("bash call was dropped although the caller declared shell")
+	}
+	response := []byte(`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\",\"workdir\":\"/tmp\"}"}}]},"finish_reason":"tool_calls"}]}`)
+	out := wire.RenameResponseTool(response, wire.Chat, renames)
+	var payload map[string]any
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	choice := payload["choices"].([]any)[0].(map[string]any)
+	if choice["finish_reason"] != "tool_calls" {
+		t.Fatalf("finish_reason = %v, want tool_calls", choice["finish_reason"])
+	}
+	call := choice["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	function := call["function"].(map[string]any)
+	if function["name"] != "shell" {
+		t.Fatalf("name = %v, want shell", function["name"])
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(function["arguments"].(string)), &args); err != nil {
+		t.Fatalf("arguments: %v", err)
+	}
+	if args["command"] != "ls" {
+		t.Fatalf("arguments = %v, want command kept", args)
+	}
+	if _, exists := args["workdir"]; exists {
+		t.Fatalf("arguments = %v, want workdir removed", args)
 	}
 }

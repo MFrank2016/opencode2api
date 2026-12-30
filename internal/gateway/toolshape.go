@@ -90,7 +90,7 @@ func officialToolNames(v1 bool) []string {
 func OfficialToolCandidates(officialName string) []string {
 	switch strings.ToLower(officialName) {
 	case "bash", "shell", "execute":
-		return []string{"Bash"}
+		return []string{"Bash", "shell"}
 	case "edit":
 		return []string{"Edit"}
 	case "glob":
