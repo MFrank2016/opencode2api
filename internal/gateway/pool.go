@@ -1036,6 +1036,20 @@ func (p *upstreamNodes) MarkSuccess(node *upstreamNode) {
 	node.cooldownUntil.Store(0)
 }
 
+// HasReadyKey reports whether any key is outside its cooldown window.
+func (p *upstreamNodes) HasReadyKey() bool {
+	if p == nil {
+		return false
+	}
+	now := time.Now().UnixNano()
+	for _, node := range p.nodes {
+		if node.cooldownUntil.Load() <= now {
+			return true
+		}
+	}
+	return false
+}
+
 // MarkFailure cools node down after an error or a 401, 403, 429 or 5xx
 // response; any other response leaves it untouched. The cooldown doubles with
 // each consecutive failure, from the base cooldown up to 8x, and an upstream

@@ -11,18 +11,19 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"opencode2api/internal/config"
-	"opencode2api/internal/httpx"
-	"opencode2api/internal/identity"
-	"opencode2api/internal/jsonutil"
-	"opencode2api/internal/models"
-	"opencode2api/internal/telemetry"
 	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"opencode2api/internal/config"
+	"opencode2api/internal/httpx"
+	"opencode2api/internal/identity"
+	"opencode2api/internal/jsonutil"
+	"opencode2api/internal/models"
+	"opencode2api/internal/telemetry"
 
 	wire "opencode2api/internal/protocol"
 )
@@ -400,12 +401,11 @@ func (g *Gateway) doUpstreamTiers(ctx context.Context, route models.Route, bodie
 				g.logger.Warn("upstream rejected the request; not trying other tiers", "component", "upstream", "event", "deterministic_rejection", "request_id", ids.Request, "attempts", attempts, "tier", keyRoute.Tier, "status", resp.StatusCode)
 				return resp, keyRoute, attempts, nil
 			}
-			// The free tier counts its allowance per credential across every
-			// exit IP, and a free model served by a key still draws on that same
-			// allowance: rotating to the next key cannot find a working one. Stop
-			// here and hand this 429 back with its Retry-After.
+			// The key tier has already walked every key and they all answered
+			// with FreeUsageLimitError; stop instead of resending to another
+			// key tier with the same exhausted allowance.
 			if peekFreeUsageLimit(resp) {
-				g.logger.Warn("free tier allowance exhausted; not trying other keys", "component", "upstream", "event", "free_usage_limit", "request_id", ids.Request, "attempts", attempts, "tier", keyRoute.Tier, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"))
+				g.logger.Warn("free tier allowance exhausted; not trying other key tiers", "component", "upstream", "event", "free_usage_limit", "request_id", ids.Request, "attempts", attempts, "tier", keyRoute.Tier, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"))
 				return resp, keyRoute, attempts, nil
 			}
 		}
@@ -1305,15 +1305,17 @@ func (g *Gateway) doKeyUpstream(ctx context.Context, route models.Route, bodies 
 			g.logger.Debug("upstream accepted request", "component", "upstream", "event", "attempt_succeeded", "request_id", ids.Request, "attempt", attempts, "tier", route.Tier, "key_id", keyID, "proxy", proxyLabel, "status", resp.StatusCode, "duration_ms", attemptDuration.Milliseconds())
 			return resp, nil, attempts
 		}
-		// The free tier counts its allowance per credential across every exit
-		// IP, and a key serving a free model draws on that same allowance: the
-		// next key answers identically. Leave the tier instead of rotating
-		// through the rest of the pool, which only multiplied the requests and
-		// the latency by the number of keys left.
+		// The free tier allowance is per key: an exhausted key is cooled for its
+		// Retry-After by observeKeyResult above, so keep walking the remaining
+		// keys and only hand the last 429 back once every key is cooling.
 		if peekFreeUsageLimit(resp) {
 			g.monitor.RecordFreeLimit()
-			g.logger.Warn("free tier allowance exhausted; not rotating keys", "component", "upstream", "event", "free_usage_limit", "request_id", ids.Request, "attempt", attempts, "tier", route.Tier, "key_id", keyID, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"))
-			return resp, nil, attempts
+			if !nodes.HasReadyKey() {
+				g.logger.Warn("free tier allowance exhausted on all keys", "component", "upstream", "event", "free_usage_limit", "request_id", ids.Request, "attempt", attempts, "tier", route.Tier, "key_id", keyID, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"))
+				return resp, nil, attempts
+			}
+			g.logger.Warn("free tier allowance exhausted on this key; rotating", "component", "upstream", "event", "free_usage_limit_rotate", "request_id", ids.Request, "attempt", attempts, "tier", route.Tier, "key_id", keyID, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"))
+			continue
 		}
 		// Request-shape errors are deterministic and must leave this tier without
 		// rotating through unrelated keys. The outer route may still try the next

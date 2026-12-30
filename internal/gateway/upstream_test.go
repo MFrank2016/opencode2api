@@ -226,6 +226,34 @@ func routeBodies() map[config.Tier][]byte {
 	return map[config.Tier][]byte{config.TierZen: body, config.TierGo: body}
 }
 
+func newSequenceTierGateway(t *testing.T, seq *sharedSequence, zenKeys []string) *Gateway {
+	t.Helper()
+	proxies := make([]*proxyTransport, 0, 4)
+	for i := 0; i < 4; i++ {
+		client := &http.Client{Transport: seq}
+		proxy := &proxyTransport{index: i, name: "test-proxy", client: client, bun: client}
+		proxy.healthy.Store(true)
+		proxies = append(proxies, proxy)
+	}
+	transports := &proxyTransports{items: proxies}
+	zenNodes, err := nodePool(zenKeys, transports, 15*time.Second, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{}
+	cfg.Upstream.Anonymous = "http://anonymous.test"
+	cfg.Upstream.Zen = "http://zen.test"
+	cfg.Retry.MaxAttempts = len(zenKeys)
+	return &Gateway{
+		cfg:        cfg,
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transports: transports,
+		zenNodes:   zenNodes,
+		anonymous:  anonymousPool(true, transports, 15*time.Second, anonymousBackoff{}),
+		catalog:    models.Catalog(config.TierZen, nil),
+	}
+}
+
 func testRequestIDs() identity.RequestIDs {
 	return identity.RequestIDs{Session: "ses_0123456789abcdefghijklmnop", Request: "req_test", Project: "proj"}
 }
@@ -271,10 +299,9 @@ func TestRouteReturnsFreeUsageLimitWithNoKeyTier(t *testing.T) {
 	}
 }
 
-// A key that serves a free model draws on the same shared allowance as the
-// anonymous lane, so its 429 ends the key rotation too: every remaining key
-// would answer identically.
-func TestRouteStopsOnFreeUsageLimitAcrossKeyTiers(t *testing.T) {
+// The free tier allowance is per key: when one key answers with
+// FreeUsageLimitError the gateway must try the next key before giving up.
+func TestRouteRotatesThroughKeysOnFreeUsageLimit(t *testing.T) {
 	const body = `{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}`
 	g, err := newTierGatewayWithBody(http.StatusTooManyRequests, body, []string{"zen-key-1", "zen-key-2", "zen-key-3"}, nil)
 	if err != nil {
@@ -289,8 +316,54 @@ func TestRouteStopsOnFreeUsageLimitAcrossKeyTiers(t *testing.T) {
 	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("resp = %v, want a 429 response", resp)
 	}
-	if attempts != 1 {
-		t.Fatalf("attempts = %d, want 1 (an exhausted allowance must not rotate keys)", attempts)
+	if attempts != 3 {
+		t.Fatalf("attempts = %d, want 3 (one per key)", attempts)
+	}
+}
+
+func TestKeyTierRotatesToNextKeyOnFreeUsageLimit(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Retry-After", "3600")
+	seq := &sharedSequence{steps: []responseStep{
+		{http.StatusTooManyRequests, freeLimitBody, header},
+		{http.StatusOK, `{"ok":true}`, nil},
+	}}
+	g := newSequenceTierGateway(t, seq, []string{"zen-key-1", "zen-key-2"})
+	ctx := WithDiagnosticRequest(context.Background())
+	route := models.Route{ID: "test-free", Tier: config.TierZen, Protocol: wire.Chat, Anonymous: false}
+	resp, err, attempts := g.doKeyUpstream(ctx, route, routeBodies(), testRequestIDs(), 0)
+	if err != nil {
+		t.Fatalf("doKeyUpstream error = %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("resp = %v, want 200 from second key", resp)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestKeyTierCoolsAllKeysAndStopsOnFreeUsageLimit(t *testing.T) {
+	g, err := newTierGatewayWithBody(http.StatusTooManyRequests, freeLimitBody, []string{"zen-key-1", "zen-key-2"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := models.Route{ID: "test-free", Tier: config.TierZen, Protocol: wire.Chat, Anonymous: false}
+	resp, _, attempts, err := g.doUpstreamTiers(context.Background(), route, routeBodies(), testRequestIDs(), 0)
+	if err != nil {
+		t.Fatalf("doUpstreamTiers error = %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("resp = %v, want 429", resp)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (one per key, no retry loop)", attempts)
+	}
+	now := time.Now().UnixNano()
+	for i, node := range g.zenNodes.nodes {
+		if node.cooldownUntil.Load() <= now {
+			t.Fatalf("key %d was not cooled after free usage limit", i)
+		}
 	}
 }
 
