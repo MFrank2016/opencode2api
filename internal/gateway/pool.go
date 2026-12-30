@@ -511,6 +511,7 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 	until := time.Now().Add(delay)
 	node.proxy.markFreeLimit(until)
 	node.cooldownUntil.Store(until.UnixNano())
+	p.removeActive(node)
 }
 
 // MarkFailure records a failed attempt against one node. A 401 or 403 is a
@@ -522,6 +523,10 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 // errors above.
 func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, err error) {
 	if node == nil || (node.proxy != nil && node.proxy.pool) {
+		return
+	}
+	if isProxyAuthRequired(err) || (resp != nil && resp.StatusCode == http.StatusProxyAuthRequired) {
+		p.blacklist(node)
 		return
 	}
 	// 401 and 403 are request-level rejections (a bad shared credential or an
@@ -541,6 +546,18 @@ func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, e
 		}
 	}
 	node.cooldownUntil.Store(time.Now().Add(delay).UnixNano())
+	p.removeActive(node)
+}
+
+// MarkBlocked records the free tier's IP abuse block and evicts the exit from
+// the active pool immediately, since waiting for the block window would keep
+// handing out an exit that is known to fail.
+func (p *anonymousNodes) MarkBlocked(node *anonymousNode, until time.Time) {
+	if node == nil || node.proxy == nil {
+		return
+	}
+	node.proxy.markBlocked(until)
+	p.removeActive(node)
 }
 
 func (p *proxyTransports) hasHealthy() bool {

@@ -1,11 +1,15 @@
 package gateway
 
 import (
+	"errors"
+	"net/http"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"opencode2api/internal/httpx"
 )
 
 func TestAnonymousCandidatesInterleaveByHostPort(t *testing.T) {
@@ -126,5 +130,70 @@ func TestAnonymousNextFallsBackWhenActivePoolUnavailable(t *testing.T) {
 	emptyCursor := pool3.CursorFor("")
 	if got := emptyCursor.Next(); got != nil {
 		t.Fatalf("Next() = %s, want nil when every candidate is blacklisted", got.proxy.name)
+	}
+}
+
+func TestAnonymousMarkFailureEvictsFromActivePool(t *testing.T) {
+	pool, nodes := newTestAnonymousPool(t, 2, 15*time.Second)
+	pool.addActive(nodes[0])
+	pool.addActive(nodes[1])
+
+	pool.MarkFailure(nodes[0], responseWithStatus(http.StatusBadGateway), nil)
+	if nodes[0].inActive.Load() {
+		t.Fatal("502 kept node in active pool")
+	}
+	pool.MarkFailure(nodes[1], responseWithStatus(http.StatusForbidden), nil)
+	if !nodes[1].inActive.Load() {
+		t.Fatal("403 removed node from active pool")
+	}
+}
+
+func TestAnonymousMarkFailureBlacklistsOn407(t *testing.T) {
+	errs := []error{
+		&httpx.ProxyConnectError{StatusCode: http.StatusProxyAuthRequired},
+		errors.New("Get https://opencode.ai/: proxyconnect tcp: dial tcp: 407 Proxy Authentication Required"),
+	}
+	for _, err := range errs {
+		pool, nodes := newTestAnonymousPool(t, 2, 15*time.Second)
+		pool.addActive(nodes[0])
+		pool.MarkFailure(nodes[0], nil, err)
+		if !nodes[0].blacklisted.Load() {
+			t.Fatalf("407 (%v) did not blacklist node", err)
+		}
+		if nodes[0].inActive.Load() {
+			t.Fatalf("407 (%v) kept node in active pool", err)
+		}
+	}
+}
+
+func TestAnonymousMarkFreeLimitEvictsFromActivePool(t *testing.T) {
+	pool, nodes := newTestAnonymousPool(t, 2, 15*time.Second)
+	pool.addActive(nodes[0])
+	pool.MarkFreeLimit(nodes[0], responseWithStatus(http.StatusTooManyRequests))
+	if nodes[0].inActive.Load() {
+		t.Fatal("free limit kept node in active pool")
+	}
+}
+
+func TestAnonymousMarkBlockedEvictsFromActivePool(t *testing.T) {
+	pool, nodes := newTestAnonymousPool(t, 2, 15*time.Second)
+	pool.addActive(nodes[0])
+	pool.MarkBlocked(nodes[0], time.Now().Add(time.Minute))
+	if nodes[0].inActive.Load() {
+		t.Fatal("abuse block kept node in active pool")
+	}
+	if !nodes[0].proxy.blocked(time.Now()) {
+		t.Fatal("MarkBlocked did not set proxy blockedUntil")
+	}
+}
+
+func TestAnonymousEvictionNotifiesRefill(t *testing.T) {
+	pool, nodes := newTestAnonymousPool(t, 2, 15*time.Second)
+	pool.addActive(nodes[0])
+	pool.removeActive(nodes[0])
+	select {
+	case <-pool.refill:
+	default:
+		t.Fatal("eviction did not notify refill")
 	}
 }

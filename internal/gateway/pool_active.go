@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"errors"
+	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"opencode2api/internal/config"
+	"opencode2api/internal/httpx"
 )
 
 const (
@@ -114,4 +118,56 @@ func (p *anonymousNodes) activeCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.active)
+}
+
+func (p *anonymousNodes) removeActive(node *anonymousNode) bool {
+	if p == nil || node == nil {
+		return false
+	}
+	p.mu.Lock()
+	removed := false
+	for i, active := range p.active {
+		if active == node {
+			p.active = append(p.active[:i], p.active[i+1:]...)
+			removed = true
+			break
+		}
+	}
+	node.inActive.Store(false)
+	p.mu.Unlock()
+	if removed {
+		p.notifyRefill()
+	}
+	return removed
+}
+
+func (p *anonymousNodes) blacklist(node *anonymousNode) {
+	if node == nil {
+		return
+	}
+	node.blacklisted.Store(true)
+	p.removeActive(node)
+}
+
+func (p *anonymousNodes) notifyRefill() {
+	if p == nil || p.refill == nil {
+		return
+	}
+	select {
+	case p.refill <- struct{}{}:
+	default:
+	}
+}
+
+func isProxyAuthRequired(err error) bool {
+	if err == nil {
+		return false
+	}
+	var connectErr *httpx.ProxyConnectError
+	if errors.As(err, &connectErr) && connectErr.StatusCode == http.StatusProxyAuthRequired {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "407 Proxy Authentication Required") ||
+		strings.Contains(msg, "proxy refused CONNECT: HTTP 407")
 }
