@@ -343,6 +343,27 @@ func TestKeyTierRotatesToNextKeyOnFreeUsageLimit(t *testing.T) {
 	}
 }
 
+// A free-tier allowance 429 is key-scoped even on WARP, so the key must enter
+// cooldown instead of being retried on the next attempt.
+func TestObserveKeyResultWARPCoolsKeyOnFreeUsageLimit(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Retry-After", "120")
+	body := `{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached."}}`
+	resp := &http.Response{
+		StatusCode: http.StatusTooManyRequests,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	node := &upstreamNode{}
+	nodes := &upstreamNodes{nodes: []*upstreamNode{node}, cooldown: 15 * time.Second}
+	g := &Gateway{}
+	g.observeKeyResultWARP(context.Background(), nodes, node, resp, nil)
+	remaining := time.Until(time.Unix(0, node.cooldownUntil.Load()))
+	if remaining < 110*time.Second || remaining > 120*time.Second {
+		t.Fatalf("cooldown = %v, want about 120s", remaining)
+	}
+}
+
 func TestKeyTierCoolsAllKeysAndStopsOnFreeUsageLimit(t *testing.T) {
 	g, err := newTierGatewayWithBody(http.StatusTooManyRequests, freeLimitBody, []string{"zen-key-1", "zen-key-2"}, nil)
 	if err != nil {

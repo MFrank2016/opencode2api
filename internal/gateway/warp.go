@@ -413,7 +413,11 @@ func (g *Gateway) observeKeyResultWARP(ctx context.Context, nodes *upstreamNodes
 	// A 429 or a network-abuse 403 is scoped to the WARP exit, which the pool
 	// has just retired; holding it against the key would stop a single-key
 	// rotation after the first attempt instead of retrying on a fresh exit.
+	// A free-tier allowance 429 is still key-scoped and must cool the key.
 	if resp != nil && (resp.StatusCode == http.StatusTooManyRequests || peekNetworkAbuseBlock(resp)) {
+		if peekFreeUsageLimit(resp) {
+			nodes.MarkFailure(node, resp, err)
+		}
 		return
 	}
 	nodes.MarkFailure(node, resp, err)
