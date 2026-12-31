@@ -311,7 +311,7 @@ func renameAndCompleteTools(payload map[string]any, protocol wire.Protocol, v1 b
 	payload["tools"] = shaped
 	officialNames := officialToolNames(v1)
 	bindOfficialToolAliases(renames, declaredNames, officialNames, passthrough)
-	bindOfficialArgRenames(renames, officialNames, clientSchemas)
+	bindOfficialArgRenames(renames, officialNames, clientSchemas, v1)
 	renames.SetDeclared(declaredNames)
 	renames.SetManifest(officialNames)
 	declared := make(map[string]string, len(declaredNames))
@@ -449,10 +449,11 @@ func parametersPropertySet(parameters map[string]any) map[string]bool {
 }
 
 // bindOfficialArgRenames records, for every official name bound to a declared
-// client tool, the argument-key rewrites that client schema requires. A rename
+// client tool, the argument-key rewrites that client schema requires. Only
+// arguments the lane's official schema declares are considered, and a rename
 // is added only when the client declares the target key and not the upstream
 // one, so a schema that already matches is never touched.
-func bindOfficialArgRenames(renames *wire.ToolRenames, officialNames []string, schemas map[string]map[string]bool) {
+func bindOfficialArgRenames(renames *wire.ToolRenames, officialNames []string, schemas map[string]map[string]bool, v1 bool) {
 	for _, official := range officialNames {
 		client, ok := renames.Official(official)
 		if !ok {
@@ -462,46 +463,86 @@ func bindOfficialArgRenames(renames *wire.ToolRenames, officialNames []string, s
 		if len(props) == 0 {
 			continue
 		}
-		if pairs := officialArgRenames(official, props); len(pairs) > 0 {
+		officialProps := officialToolProps(official, v1)
+		if len(officialProps) == 0 {
+			continue
+		}
+		if pairs := officialArgRenames(official, officialProps, props); len(pairs) > 0 {
 			renames.SetArgRenames(official, pairs)
 		}
 	}
 }
 
+// officialToolProps returns the argument keys one lane's official tool
+// declares.
+func officialToolProps(official string, v1 bool) map[string]bool {
+	loadOfficialTools()
+	if v1 {
+		return parametersPropertySet(opencodeToolsV1[official].Parameters)
+	}
+	return parametersPropertySet(opencodeToolsV2[official].Parameters)
+}
+
+// officialArgAliases groups the spellings one argument takes across the
+// official toolsets and client schemas, keyed by official tool name. Groups
+// lead with the official 1.x spelling.
+var officialArgAliases = map[string][][]string{
+	"read":  {{"filePath", "path", "file_path"}},
+	"write": {{"filePath", "path", "file_path"}},
+	"edit": {
+		{"filePath", "path", "file_path"},
+		{"oldString", "old_string"},
+		{"newString", "new_string"},
+		{"replaceAll", "replace_all"},
+	},
+	"bash":  {{"workdir", "working_directory"}},
+	"shell": {{"workdir", "working_directory"}},
+	"patch": {{"patchText", "input"}},
+	"skill": {{"name", "id"}},
+	"task":  {{"subagent_type", "agent"}, {"task_id", "sessionID"}},
+	"subagent": {
+		{"agent", "subagent_type"},
+		{"sessionID", "task_id"},
+	},
+}
+
+// officialArgDrops lists official-only arguments a client schema may have no
+// slot for, keyed by official tool. A key the client accepts under another
+// spelling is handled by officialArgAliases instead.
+var officialArgDrops = map[string][]string{
+	"bash":      {"workdir"},
+	"shell":     {"workdir"},
+	"task":      {"command", "task_id"},
+	"subagent":  {"background", "sessionID"},
+	"websearch": {"contextMaxCharacters", "livecrawl", "numResults", "type"},
+}
+
 // officialArgRenames returns the argument-key rewrites one official tool needs
-// to satisfy a client schema. The table covers the official spellings whose
-// names differ from the widely used client spellings (Claude Code, Codex) and
-// the official-only keys the caller has no slot for.
-func officialArgRenames(official string, props map[string]bool) []wire.ArgRename {
+// to satisfy the client schema in props. Each argument the official schema
+// declares either keeps its spelling, moves to the alias the client declares,
+// or is dropped when the client has no equivalent.
+func officialArgRenames(official string, officialProps, props map[string]bool) []wire.ArgRename {
+	key := strings.ToLower(official)
 	var pairs []wire.ArgRename
-	rename := func(from, to string) {
-		if from == "" || to == "" || from == to {
-			return
-		}
-		if props[to] && !props[from] {
-			pairs = append(pairs, wire.ArgRename{From: from, To: to})
+	renamed := map[string]bool{}
+	for _, group := range officialArgAliases[key] {
+		for _, from := range group {
+			if !officialProps[from] || props[from] {
+				continue
+			}
+			for _, to := range group {
+				if to != from && props[to] {
+					pairs = append(pairs, wire.ArgRename{From: from, To: to})
+					renamed[from] = true
+					break
+				}
+			}
 		}
 	}
-	drop := func(from string) {
-		if from != "" && !props[from] {
+	for _, from := range officialArgDrops[key] {
+		if officialProps[from] && !props[from] && !renamed[from] {
 			pairs = append(pairs, wire.ArgRename{From: from, Drop: true})
 		}
-	}
-	switch strings.ToLower(official) {
-	case "read", "write":
-		rename("path", "file_path")
-		rename("filePath", "file_path")
-	case "edit":
-		rename("path", "file_path")
-		rename("filePath", "file_path")
-		rename("oldString", "old_string")
-		rename("newString", "new_string")
-		rename("replaceAll", "replace_all")
-	case "shell", "bash":
-		rename("workdir", "working_directory")
-		drop("workdir")
-	case "patch":
-		rename("patchText", "input")
 	}
 	return pairs
 }

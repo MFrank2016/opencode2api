@@ -353,8 +353,9 @@ type PerformanceConfig struct {
 	ToolCallFilter string `json:"tool_call_filter"`
 	// ToolArgRemap rewrites the argument keys of an official tool call to the
 	// names the caller's tool schema declares (path → file_path and similar).
-	// Off by default; the rewrite itself is schema-gated, so a schema that
-	// matches is left untouched even when this is on.
+	// On by default; the rewrite itself is schema-gated, so a schema that
+	// matches is left untouched even when this is on. Setting it false keeps
+	// every official argument spelling as the upstream sent it.
 	ToolArgRemap bool `json:"tool_arg_remap"`
 	// FreeTierBlockSeconds is how long an exit the free tier flagged as
 	// abusive stays out of the anonymous cursor. Upstream does not publish
@@ -412,7 +413,7 @@ func Load(path string) (Config, error) {
 		Upstream:    UpstreamConfig{Zen: "https://opencode.ai/zen", Go: "https://opencode.ai/zen/go", Anonymous: "https://opencode.ai/inference"},
 		Retry:       RetryConfig{MaxAttempts: 3, TimeoutSeconds: 300, StreamResumeMaxAttempts: 1, StreamResumeTimeout: 60},
 		Models:      ModelsConfig{RefreshSeconds: 300, Protocols: map[string]string{}, Context: map[string]int{}, MaxOutput: map[string]int{}},
-		Performance: PerformanceConfig{MaxIdleConns: 2048, MaxIdleConnsPerHost: 256, MaxConnsPerHost: 0, IdleConnTimeoutSeconds: 120, ConnectTimeoutSeconds: 5, FailureCooldownSeconds: 15},
+		Performance: PerformanceConfig{MaxIdleConns: 2048, MaxIdleConnsPerHost: 256, MaxConnsPerHost: 0, IdleConnTimeoutSeconds: 120, ConnectTimeoutSeconds: 5, FailureCooldownSeconds: 15, ToolArgRemap: true},
 		Logging:     LoggingConfig{Level: "info", RingSize: 2000},
 		WebUI:       WebUIConfig{Listen: "0.0.0.0:8081", SessionTTLMinutes: 720},
 		Metrics:     MetricsConfig{Path: "/metrics"},

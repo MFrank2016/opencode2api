@@ -28,6 +28,11 @@ func chatTool(name string, props ...string) map[string]any {
 
 func shapedChat(t *testing.T, tools ...map[string]any) *wire.ToolRenames {
 	t.Helper()
+	return shapedChatLane(t, false, tools...)
+}
+
+func shapedChatLane(t *testing.T, v1 bool, tools ...map[string]any) *wire.ToolRenames {
+	t.Helper()
 	items := make([]any, 0, len(tools))
 	for _, tool := range tools {
 		items = append(items, tool)
@@ -37,7 +42,7 @@ func shapedChat(t *testing.T, tools ...map[string]any) *wire.ToolRenames {
 		"messages": []any{map[string]any{"role": "user", "content": "hi"}},
 		"tools":    items,
 	}
-	renames, ok := renameAndCompleteTools(body, wire.Chat, false, "")
+	renames, ok := renameAndCompleteTools(body, wire.Chat, v1, "")
 	if !ok {
 		t.Fatal("shaping failed")
 	}
@@ -67,6 +72,71 @@ func TestArgRemapSkipsMatchingSchema(t *testing.T) {
 	renames := shapedChat(t, chatTool("Read", "path", "limit", "offset"))
 	if pairs := renames.ArgRenames("read"); len(pairs) != 0 {
 		t.Fatalf("read arg renames = %+v, want none", pairs)
+	}
+}
+
+// The v1 lane appends 1.x official schemas while OpenCode 2.x clients declare
+// 2.x schemas. Every bound tool must target the client's argument spelling,
+// and an official-only key the client has no slot for must be dropped.
+func TestV1ArgRemapToOpenCode2Schema(t *testing.T) {
+	renames := shapedChatLane(t, true,
+		chatTool("skill", "id"),
+		chatTool("read", "path", "limit", "offset"),
+		chatTool("write", "path", "content"),
+		chatTool("edit", "path", "oldString", "newString", "replaceAll"),
+		chatTool("subagent", "agent", "description", "prompt", "sessionID"),
+		chatTool("websearch", "query"),
+	)
+	cases := []struct {
+		official string
+		from     string
+		to       string
+		drop     bool
+	}{
+		{"skill", "name", "id", false},
+		{"read", "filePath", "path", false},
+		{"write", "filePath", "path", false},
+		{"edit", "filePath", "path", false},
+		{"task", "subagent_type", "agent", false},
+		{"task", "task_id", "sessionID", false},
+		{"task", "command", "", true},
+		{"websearch", "numResults", "", true},
+		{"websearch", "livecrawl", "", true},
+	}
+	for _, tc := range cases {
+		if !hasRename(renames.ArgRenames(tc.official), tc.from, tc.to, tc.drop) {
+			t.Fatalf("%s arg renames = %+v, want %s→%s drop=%v", tc.official, renames.ArgRenames(tc.official), tc.from, tc.to, tc.drop)
+		}
+	}
+}
+
+// A v1 skill call must reach an OpenCode 2.x client with the id key its
+// schema requires, not the official name key.
+func TestV1ArgRemapSkillNameToIDResponse(t *testing.T) {
+	renames := shapedChatLane(t, true, chatTool("skill", "id"))
+	if client, ok := renames.Official("skill"); !ok || client != "skill" {
+		t.Fatalf("official skill bound to %q (%v), want skill", client, ok)
+	}
+	response := []byte(`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c1","type":"function","function":{"name":"skill","arguments":"{\"name\":\"research\"}"}}]},"finish_reason":"tool_calls"}]}`)
+	out := wire.RenameResponseTool(response, wire.Chat, renames)
+	var payload map[string]any
+	if err := json.Unmarshal(out, &payload); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	call := payload["choices"].([]any)[0].(map[string]any)["message"].(map[string]any)["tool_calls"].([]any)[0].(map[string]any)
+	function := call["function"].(map[string]any)
+	if function["name"] != "skill" {
+		t.Fatalf("name = %v, want skill", function["name"])
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(function["arguments"].(string)), &args); err != nil {
+		t.Fatalf("arguments: %v", err)
+	}
+	if args["id"] != "research" {
+		t.Fatalf("arguments = %v, want id=research", args)
+	}
+	if _, exists := args["name"]; exists {
+		t.Fatalf("arguments = %v, want name removed", args)
 	}
 }
 
@@ -142,7 +212,8 @@ func TestArgRemapSameNameShellDropsWorkdir(t *testing.T) {
 	}
 }
 
-// The configuration gate defaults off and keeps the rewrites only when enabled.
+// The configuration gate clears the rewrites when disabled and keeps them
+// when enabled.
 func TestApplyToolArgRemapFromConfig(t *testing.T) {
 	renames := shapedChat(t, chatTool("Read", "file_path"))
 
