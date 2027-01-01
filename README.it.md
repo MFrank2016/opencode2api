@@ -177,14 +177,15 @@ OAuth ha regole separate: una richiesta che seleziona un tier OAuth usa soltanto
 | `performance.first_event_timeout_seconds` | `0` | Attesa facoltativa del primo evento; zero la disabilita. |
 | `performance.connect_timeout_seconds` | `5` | Timeout di connessione. |
 | `performance.failure_cooldown_seconds` | `15` | Pausa di base dopo un errore. |
-| `performance.max_anonymous_exits` | `8` effettivo | Uscite statiche distinte per richiesta anonima; zero usa il limite interno. |
+| `performance.max_anonymous_exits` | `3` effettivo | Uscite statiche distinte per richiesta anonima; zero usa il limite interno. |
+| `performance.anonymous_active_pool` | `false` | Pool attivo opzionale: sonde reali in background consumano quota gratuita e preferiscono solo uscite verificate, condividendo lo stesso limite per richiesta. |
 | `performance.free_tier_block_seconds` | `900` effettivo | Pausa di un'uscita bloccata dal tier gratuito; zero usa il valore interno. |
 | `performance.max_idle_conns` | `2048` | Connessioni inattive per transport. |
 | `performance.max_idle_conns_per_host` | `256` | Connessioni inattive per host/transport. |
 | `performance.max_conns_per_host` | `0` | Limite connessioni; zero significa illimitato. |
 | `performance.idle_conn_timeout_seconds` | `120` | Durata delle connessioni inattive. |
 
-`proxies` accetta `direct`, HTTP, HTTPS, SOCKS5 e SOCKS5H. `proxyfile` aggiunge un proxy per riga non vuota, con percorso relativo alla configurazione; i duplicati sono eliminati e un elenco risolto vuoto equivale ad accesso diretto. I commenti iniziano con `#`, `;` o `//` a inizio riga o dopo spazi. Le credenziali nei relativi URL sono segrete.
+`proxies` accetta `direct`, HTTP, HTTPS, SOCKS5 e SOCKS5H. `proxyfile` aggiunge un proxy per riga non vuota, con percorso relativo alla configurazione; i duplicati sono eliminati e un `proxyfile` configurato che non risolve voci fallisce la convalida se `proxies` non elenca rotte esplicite. I commenti iniziano con `#`, `;` o `//` a inizio riga o dopo spazi. Le credenziali nei relativi URL sono segrete.
 
 Per un endpoint già ruotato dal provider usa `pool+https://proxy.example:8443` o `https://proxy.example:8443#pool`. Ogni tentativo apre una connessione nuova senza riuso keep-alive/HTTP/2, cooldown o esclusione sanitaria dei nodi statici. La rotazione deve essere fornita dal provider. I proxy statici mantengono riuso, stato di salute e associazione alle chiavi. `proxy_bindings` può associare l'impronta di una chiave a un proxy configurato.
 
@@ -258,6 +259,7 @@ Il salvataggio convalida e costruisce un nuovo runtime prima di applicarlo. Erro
 | Configurazione e versione precedente | `config.json`, `config.json.bak`. |
 | Cache modelli e metadati | `config.json.models.catalog.json`, `config.json.models.dev.json`. |
 | Disponibilità e rotazione | `config.json.<upstream-fingerprint>.availability.json`, `config.json.rotation.json`. |
+| Raffreddamenti uscite anonime | `config.json.exits.json`; solo hash degli ID uscita e scadenze, senza URL proxy o credenziali. |
 | Sessioni, uso, richieste/tentativi recenti, log circolari, ultimo Playground | Memoria; azzerati al riavvio del processo. |
 | Log strutturati | JSON su stdout; occorre un raccoglitore per conservarli. |
 

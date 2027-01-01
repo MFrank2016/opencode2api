@@ -81,6 +81,9 @@ func resolveProxyFiles(configPath string, cfg *Config) error {
 		if err != nil {
 			return fmt.Errorf("load proxy file %s: %w", resolved, err)
 		}
+		if len(proxies) == 0 && len(cfg.Proxies) == 0 {
+			return fmt.Errorf("proxy file %s contains no proxies", resolved)
+		}
 		effective = append(effective, proxies...)
 	}
 

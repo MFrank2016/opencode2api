@@ -191,7 +191,8 @@ OAuth routes follow separate rules: the selected OAuth tier owns the request, us
 | `performance.first_event_timeout_seconds` | `0` | Optional first-event wait; zero disables it. |
 | `performance.connect_timeout_seconds` | `5` | Connection establishment timeout. |
 | `performance.failure_cooldown_seconds` | `15` | Base cooldown after failures. |
-| `performance.max_anonymous_exits` | `8` effective | Maximum distinct static anonymous exits; zero selects this built-in limit. |
+| `performance.max_anonymous_exits` | `3` effective | Maximum distinct static anonymous exits; zero selects this built-in limit. |
+| `performance.anonymous_active_pool` | `false` | Opt-in active exit pool: background real probes consume free allowance and only verified exits are preferred; shares the same per-request exit budget. |
 | `performance.free_tier_block_seconds` | `900` effective | Free-tier exit block cooldown; zero selects the built-in value. |
 | `performance.max_idle_conns` | `2048` | Idle connections per transport. |
 | `performance.max_idle_conns_per_host` | `256` | Idle connections per host/transport. |
@@ -200,7 +201,7 @@ OAuth routes follow separate rules: the selected OAuth tier owns the request, us
 
 Stream continuation is off by default and is not a resumable upstream protocol: it sends a new anonymous request containing the delivered partial answer and a continuation instruction. It preserves downstream response IDs and public model aliases, trims only a small exact text overlap, and cannot guarantee identical wording or perfect deduplication. Reported token usage is summed across all segments, including repeated prompt input. Keyed, cross-protocol, non-streaming, diagnostic, multi-choice, and non-text streams are not continued; resumed tool calls are delivered unchanged and disable further continuation. Validated SSE framing and generic error redaction remain active for every segment.
 
-`proxies` accepts `direct` (dual stack), `direct4` (IPv4 only), `direct6` (IPv6 only), HTTP, HTTPS, SOCKS5, and SOCKS5H URLs. Dual stack uses the normal Go address selection and Happy Eyeballs behavior, not alternating IPv4/IPv6 requests. Single-family direct routes never fall back to the other family. `proxyfile` adds one route per nonempty line, relative to the configuration directory; entries are deduplicated and an empty resolved list still means dual-stack `direct`. Line comments start with `#`, `;`, or `//` at the beginning or after whitespace. Credentials embedded in proxy URLs are secrets.
+`proxies` accepts `direct` (dual stack), `direct4` (IPv4 only), `direct6` (IPv6 only), HTTP, HTTPS, SOCKS5, and SOCKS5H URLs. Dual stack uses the normal Go address selection and Happy Eyeballs behavior, not alternating IPv4/IPv6 requests. Single-family direct routes never fall back to the other family. `proxyfile` adds one route per nonempty line, relative to the configuration directory; entries are deduplicated and a configured `proxyfile` that resolves to no entries fails validation unless `proxies` lists explicit routes. Line comments start with `#`, `;`, or `//` at the beginning or after whitespace. Credentials embedded in proxy URLs are secrets.
 
 Mark a provider-managed rotating endpoint with `pool+https://proxy.example:8443` or `https://proxy.example:8443#pool`. Each attempt then opens a fresh connection without keep-alive/HTTP/2 reuse; these entries do not use static-node cooldown or health eviction. The provider must actually rotate its exits. Static proxies retain connection reuse, health tracking, and key bindings. `proxy_bindings` can pin a key fingerprint to a configured proxy.
 
@@ -286,6 +287,7 @@ Configuration saves validate and construct a replacement runtime before applying
 | Configuration and previous version | `config.json`, `config.json.bak`. |
 | Model and metadata caches | `config.json.models.catalog.json`, `config.json.models.dev.json`. |
 | Availability and rotation | `config.json.<upstream-fingerprint>.availability.json`, `config.json.rotation.json`. |
+| Anonymous exit cooldowns | `config.json.exits.json`; hashed exit IDs and expiry times only, no proxy URLs or credentials. |
 | Sessions, usage, recent requests/attempts, log ring, last Playground result | Memory; reset on process restart. |
 | Structured logs | JSON on stdout; optional `logging.file_path` mirrors them to disk with one `.1` backup. |
 

@@ -99,7 +99,9 @@ type Gateway struct {
 	// anonymous cursor. Zero uses freeTierBlockTTL.
 	freeTierBlock time.Duration
 	// refreshMu prevents overlapping catalog refreshes across concurrent or scheduled callers.
-	refreshMu              sync.Mutex
+	refreshMu sync.Mutex
+	// probeExitFn is a test seam for active-pool probing; nil uses the real probe.
+	probeExitFn            func(context.Context, *anonymousNode, string, wire.Protocol) exitProbeOutcome
 	resolveGoOAuth         func(context.Context) (*oauth.Connection, error)
 	onGoOAuthUnauthorized  func(context.Context, oauth.Credential)
 	resolveZenOAuth        func(context.Context) (*oauth.Connection, error)

@@ -44,6 +44,12 @@ type proxyTransport struct {
 	// from blockedUntil (an abuse IP block): exhausted exits do not trip the
 	// lane-wide circuit breaker, because other exits can still serve traffic.
 	freeLimitUntil atomic.Int64
+	// exitState persists free-limit and abuse cool-downs across reloads and
+	// restarts when the runtime supplies one.
+	exitState *exitStateStore
+	// authFailed marks a proxy the active pool rejected with 407; it lasts
+	// only for this process.
+	authFailed atomic.Bool
 }
 
 // proxyTransports holds every configured proxy route, indexed by
@@ -75,6 +81,9 @@ func (t *proxyTransport) markFreeLimit(until time.Time) {
 		return
 	}
 	t.freeLimitUntil.Store(until.UnixNano())
+	if t.exitState != nil {
+		t.exitState.record(exitStateKey(t), time.Time{}, until)
+	}
 }
 
 // markBlocked keeps this exit out of the anonymous cursor until until. The
@@ -85,6 +94,9 @@ func (t *proxyTransport) markBlocked(until time.Time) {
 		return
 	}
 	t.blockedUntil.Store(until.UnixNano())
+	if t.exitState != nil {
+		t.exitState.record(exitStateKey(t), until, time.Time{})
+	}
 }
 
 // anonymousNodes gives the shared OpenCode "public" credential an independent
@@ -105,6 +117,9 @@ type anonymousNodes struct {
 	breakerStrikes atomic.Int32
 	consecutive    atomic.Int32
 	probing        atomic.Bool
+	activeMu       sync.Mutex
+	active         map[*anonymousNode]bool
+	activeWake     chan struct{}
 }
 
 type anonymousBackoff struct {
@@ -117,6 +132,9 @@ type anonymousNode struct {
 	proxy         *proxyTransport
 	failures      atomic.Uint32
 	cooldownUntil atomic.Int64
+	inflight      atomic.Int64
+	lastUsed      atomic.Int64
+	verifyAfter   atomic.Int64
 }
 
 // anonymousCursor walks the anonymous nodes for one request from start;
@@ -128,12 +146,22 @@ type anonymousCursor struct {
 	offset int
 	used   []bool
 	single bool
+	// preferPool makes Next try a usable #pool node before static exits, so a
+	// request whose static exit exhausted its allowance redraws a fresh IP.
+	preferPool bool
+}
+
+// PreferPool switches this cursor to draw from #pool nodes first.
+func (c *anonymousCursor) PreferPool() {
+	if c != nil {
+		c.preferPool = true
+	}
 }
 
 // anonymousPool builds one anonymous node per proxy transport, or an empty
 // pool when the anonymous tier is disabled.
 func anonymousPool(enabled bool, transports *proxyTransports, cooldown time.Duration, backoff anonymousBackoff) *anonymousNodes {
-	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff}
+	pool := &anonymousNodes{cooldown: cooldown, backoff: backoff, active: make(map[*anonymousNode]bool), activeWake: make(chan struct{}, 1)}
 	if !enabled || transports == nil {
 		return pool
 	}
@@ -363,6 +391,13 @@ func (c *anonymousCursor) Next() *anonymousNode {
 		}
 		return node.proxy.blockedUntil.Load() > now || node.proxy.freeLimitUntil.Load() > now
 	}
+	if c.preferPool {
+		for _, node := range c.pool.nodes {
+			if node.proxy != nil && node.proxy.pool && !isBlocked(node) {
+				return node
+			}
+		}
+	}
 	for c.offset < n {
 		idx := (c.start + c.offset) % n
 		c.offset++
@@ -491,6 +526,7 @@ func (p *anonymousNodes) MarkFreeLimit(node *anonymousNode, resp *http.Response)
 	until := time.Now().Add(delay)
 	node.proxy.markFreeLimit(until)
 	node.cooldownUntil.Store(until.UnixNano())
+	p.dropActive(node)
 }
 
 // MarkFailure records a failed attempt against one node. A 401 or 403 is a
@@ -521,6 +557,7 @@ func (p *anonymousNodes) MarkFailure(node *anonymousNode, resp *http.Response, e
 		}
 	}
 	node.cooldownUntil.Store(time.Now().Add(delay).UnixNano())
+	p.dropActive(node)
 }
 
 func (p *proxyTransports) hasHealthy() bool {

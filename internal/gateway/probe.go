@@ -275,36 +275,7 @@ func (g *Gateway) probeAttempt(parent context.Context, client *http.Client, base
 		}
 		return result
 	}
-	reader := io.LimitReader(resp.Body, 1<<20)
-	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") && protocol != wire.SystemOne {
-		_, err = wire.CollapseStream(reader, protocol, model)
-	} else {
-		var document map[string]any
-		err = json.NewDecoder(reader).Decode(&document)
-		if err == nil && (document == nil || document["error"] != nil) {
-			err = fmt.Errorf("upstream error envelope: %v", document["error"])
-		}
-		if err == nil {
-			switch protocol {
-			case wire.SystemOne:
-				answer := jsonutil.MapAt(document, "answers", "arithmetic")
-				probability, ok := answer["noul"].(float64)
-				if !ok || probability < 0 || probability > 1 || answer["type"] != "noul" {
-					err = fmt.Errorf("invalid System One answer")
-				}
-			default:
-				field := "choices"
-				if protocol == wire.Anthropic {
-					field = "content"
-				} else if protocol == wire.Responses {
-					field = "output"
-				}
-				if _, ok := document[field].([]any); !ok {
-					err = fmt.Errorf("invalid response schema")
-				}
-			}
-		}
-	}
+	err = consumeProbeResponse(resp, protocol, model)
 	result.success = err == nil && ctx.Err() == nil
 	result.reason = "probe_succeeded"
 	if !result.success {
@@ -325,6 +296,40 @@ func (g *Gateway) probeAttempt(parent context.Context, client *http.Client, base
 		}
 	}
 	return result
+}
+
+func consumeProbeResponse(resp *http.Response, protocol wire.Protocol, model string) error {
+	reader := io.LimitReader(resp.Body, 1<<20)
+	if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") && protocol != wire.SystemOne {
+		_, err := wire.CollapseStream(reader, protocol, model)
+		return err
+	}
+	var document map[string]any
+	err := json.NewDecoder(reader).Decode(&document)
+	if err == nil && (document == nil || document["error"] != nil) {
+		err = fmt.Errorf("upstream error envelope: %v", document["error"])
+	}
+	if err == nil {
+		switch protocol {
+		case wire.SystemOne:
+			answer := jsonutil.MapAt(document, "answers", "arithmetic")
+			probability, ok := answer["noul"].(float64)
+			if !ok || probability < 0 || probability > 1 || answer["type"] != "noul" {
+				err = fmt.Errorf("invalid System One answer")
+			}
+		default:
+			field := "choices"
+			if protocol == wire.Anthropic {
+				field = "content"
+			} else if protocol == wire.Responses {
+				field = "output"
+			}
+			if _, ok := document[field].([]any); !ok {
+				err = fmt.Errorf("invalid response schema")
+			}
+		}
+	}
+	return err
 }
 
 // IsModelUnavailable reports whether a 400, 404, 410 or 422 error body says

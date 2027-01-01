@@ -177,14 +177,15 @@ OAuth có quy tắc riêng: yêu cầu đã chọn tier OAuth chỉ dùng tuyế
 | `performance.first_event_timeout_seconds` | `0` | Thời gian đợi sự kiện đầu, tùy chọn; zero tắt. |
 | `performance.connect_timeout_seconds` | `5` | Timeout thiết lập kết nối. |
 | `performance.failure_cooldown_seconds` | `15` | Thời gian nghỉ cơ sở sau lỗi. |
-| `performance.max_anonymous_exits` | Hiệu lực `8` | Số lối ra tĩnh riêng biệt cho một yêu cầu ẩn danh; zero dùng giới hạn nội bộ. |
+| `performance.max_anonymous_exits` | Hiệu lực `3` | Số lối ra tĩnh riêng biệt cho một yêu cầu ẩn danh; zero dùng giới hạn nội bộ. |
+| `performance.anonymous_active_pool` | `false` | Pool lối ra chủ động tùy chọn: dò thử thực chạy nền tiêu hạn mức miễn phí và chỉ ưu tiên lối ra đã xác minh; vẫn dùng chung ngân sách mỗi yêu cầu. |
 | `performance.free_tier_block_seconds` | Hiệu lực `900` | Thời gian nghỉ khi upstream chặn lối ra miễn phí; zero dùng giá trị nội bộ. |
 | `performance.max_idle_conns` | `2048` | Kết nối nhàn rỗi cho mỗi transport. |
 | `performance.max_idle_conns_per_host` | `256` | Kết nối nhàn rỗi theo host/transport. |
 | `performance.max_conns_per_host` | `0` | Giới hạn kết nối; zero là không giới hạn. |
 | `performance.idle_conn_timeout_seconds` | `120` | Tuổi thọ kết nối nhàn rỗi. |
 
-`proxies` nhận `direct`, HTTP, HTTPS, SOCKS5 và SOCKS5H. `proxyfile` thêm một proxy trên mỗi dòng không trống, đường dẫn tương đối với thư mục cấu hình; loại trùng và dùng trực tiếp nếu danh sách cuối trống. Chú thích bắt đầu bằng `#`, `;`, `//` ở đầu dòng hoặc sau khoảng trắng. Tài khoản/mật khẩu trong URL proxy là bí mật.
+`proxies` nhận `direct`, HTTP, HTTPS, SOCKS5 và SOCKS5H. `proxyfile` thêm một proxy trên mỗi dòng không trống, đường dẫn tương đối với thư mục cấu hình; loại trùng và `proxyfile` đã cấu hình nhưng không phân giải được mục nào sẽ lỗi kiểm tra nếu `proxies` không liệt kê tuyến rõ ràng. Chú thích bắt đầu bằng `#`, `;`, `//` ở đầu dòng hoặc sau khoảng trắng. Tài khoản/mật khẩu trong URL proxy là bí mật.
 
 Với endpoint do nhà cung cấp tự xoay lối ra, dùng `pool+https://proxy.example:8443` hoặc `https://proxy.example:8443#pool`. Mỗi lần thử mở kết nối mới, không tái sử dụng keep-alive/HTTP/2, không áp dụng thời gian nghỉ hay loại theo sức khỏe như nút tĩnh. Nhà cung cấp phải thực hiện việc xoay. Proxy tĩnh giữ tái sử dụng kết nối, theo dõi sức khỏe và gắn key. `proxy_bindings` gắn dấu vân tay key với proxy đã cấu hình.
 
@@ -258,6 +259,7 @@ Lưu cấu hình kiểm tra và tạo runtime thay thế trước khi áp dụng
 | Cấu hình và phiên bản trước | `config.json`, `config.json.bak`. |
 | Cache mô hình/metadata | `config.json.models.catalog.json`, `config.json.models.dev.json`. |
 | Khả dụng và luân chuyển | `config.json.<upstream-fingerprint>.availability.json`, `config.json.rotation.json`. |
+| Thời gian nghỉ lối ra ẩn danh | `config.json.exits.json`; chỉ hash ID lối ra và thời hạn, không có URL proxy hay thông tin xác thực. |
 | Phiên, sử dụng, yêu cầu/lần thử gần đây, log vòng, Playground gần nhất | Bộ nhớ; xóa khi tiến trình khởi động lại. |
 | Log cấu trúc | JSON trên stdout; cần bộ thu để lưu lâu dài. |
 

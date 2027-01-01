@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -147,6 +148,72 @@ func TestFreeLimitOnPooledExitRedrawsInsteadOfCoolingPool(t *testing.T) {
 	}
 }
 
+// A static exit that reports an exhausted allowance is cooled; the retry must
+// prefer a rotating #pool (fresh exit IP) instead of walking the remaining
+// static exits that share the same allowance.
+func TestFreeLimitOnStaticExitPrefersRotatingPool(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Retry-After", "3600")
+	staticSeq := &sharedSequence{steps: []responseStep{{http.StatusTooManyRequests, freeLimitBody, header}}}
+	poolSeq := &sharedSequence{steps: []responseStep{{http.StatusOK, `{"ok":true}`, nil}}}
+	transports := &proxyTransports{}
+	for i, seq := range []*sharedSequence{staticSeq, staticSeq, poolSeq} {
+		proxy := &proxyTransport{
+			index:  i,
+			name:   fmt.Sprintf("exit-%d", i),
+			pool:   i == 2,
+			client: &http.Client{Transport: seq},
+			bun:    &http.Client{Transport: seq},
+		}
+		proxy.healthy.Store(true)
+		transports.items = append(transports.items, proxy)
+	}
+	cfg := config.Config{}
+	cfg.Upstream.Anonymous = "http://anonymous.test"
+	cfg.Performance.FreeLimitRotation = true
+	cfg.Retry.MaxAttempts = 16
+	g := &Gateway{
+		cfg:        cfg,
+		logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		transports: transports,
+		anonymous:  anonymousPool(true, transports, 15*time.Second, anonymousBackoff{}),
+		catalog:    models.Catalog(config.TierZen, nil),
+	}
+	session := ""
+	for i := 0; i < 10000; i++ {
+		candidate := fmt.Sprintf("ses_poolpref_%d", i)
+		cursor := g.anonymous.CursorFor(candidate)
+		if cursor.Next() == g.anonymous.nodes[0] {
+			session = candidate
+			break
+		}
+	}
+	if session == "" {
+		t.Fatal("no session starts at the first static exit")
+	}
+	ids := identity.RequestIDs{Session: session, Request: "req_pool_pref", Project: "proj"}
+
+	resp, err, attempts := g.doAnonymousUpstream(WithDiagnosticRequest(context.Background()), rotatingRoute(), rotatingBodies(), ids, 0)
+	if err != nil {
+		t.Fatalf("doAnonymousUpstream error = %v, want success via the rotating pool", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %v, want 200 from the rotating pool", resp)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2 (exhausted static exit, then the pool)", attempts)
+	}
+	if staticSeq.calls != 1 {
+		t.Fatalf("static exit calls = %d, want 1", staticSeq.calls)
+	}
+	if poolSeq.calls != 1 {
+		t.Fatalf("rotating pool calls = %d, want 1", poolSeq.calls)
+	}
+	if !g.anonymous.nodes[0].proxy.freeLimitBlocked(time.Now()) {
+		t.Fatal("exhausted static exit was not cooled")
+	}
+}
+
 func rotatingBodies() map[config.Tier][]byte {
 	return map[config.Tier][]byte{
 		config.TierZen: []byte(`{"model":"test-free","messages":[{"role":"user","content":"hi"}]}`),
@@ -231,6 +298,39 @@ func TestFreeLimitRotationReturns429WhenAllExitsExhausted(t *testing.T) {
 	}
 	if attempts != 3 {
 		t.Fatalf("attempts = %d, want 3 (one per exit)", attempts)
+	}
+}
+
+// Even when max_anonymous_exits is raised, free-limit rotation stops after the
+// built-in rotation cap so a shared allowance cannot amplify one request.
+func TestFreeLimitRotationStopsAtRotationCap(t *testing.T) {
+	header := make(http.Header)
+	header.Set("Retry-After", "300")
+	steps := []responseStep{
+		{http.StatusTooManyRequests, freeLimitBody, header},
+	}
+	g := newRotatingGateway(t, true, steps, 5)
+	g.cfg.Performance.MaxAnonymousExits = 8
+	ctx := WithDiagnosticRequest(context.Background())
+
+	resp, err, attempts := g.doAnonymousUpstream(ctx, rotatingRoute(), rotatingBodies(), rotatingIDs(), 0)
+	if !errors.Is(err, errFreeUsageLimit) {
+		t.Fatalf("err = %v, want errFreeUsageLimit", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %v, want the upstream 429", resp)
+	}
+	if attempts != maxAnonymousFreeLimitRotations {
+		t.Fatalf("attempts = %d, want %d", attempts, maxAnonymousFreeLimitRotations)
+	}
+	cooled := 0
+	for _, proxy := range g.transports.items {
+		if proxy.freeLimitBlocked(time.Now()) {
+			cooled++
+		}
+	}
+	if cooled != maxAnonymousFreeLimitRotations {
+		t.Fatalf("cooled exits = %d, want %d", cooled, maxAnonymousFreeLimitRotations)
 	}
 }
 

@@ -328,10 +328,8 @@ type PerformanceConfig struct {
 	AttemptTimeoutSeconds    int `json:"attempt_timeout_seconds"`
 	FirstEventTimeoutSeconds int `json:"first_event_timeout_seconds"`
 	// MaxAnonymousExits bounds how many distinct static proxy exits one
-	// anonymous request may walk. Each exit may still try the v2 /inference
-	// lane and the v1 /zen lane, so the upstream request count can be twice
-	// this value; a rotating #pool entry is drawn once per retry.max_attempts
-	// instead.
+	// anonymous request may walk. Zero uses the built-in cap of 3; a rotating
+	// #pool entry is drawn once per retry.max_attempts instead.
 	MaxAnonymousExits int `json:"max_anonymous_exits"`
 	// FreeLimitRotation makes an exhausted-allowance 429 a per-exit condition:
 	// the gateway cools that egress IP for Retry-After and tries the next exit
@@ -339,6 +337,11 @@ type PerformanceConfig struct {
 	// shares one allowance across every exit; enable only with a proxy pool
 	// whose exits genuinely land in different allowance buckets.
 	FreeLimitRotation bool `json:"free_limit_rotation"`
+	// AnonymousActivePool enables the opt-in active exit pool: background
+	// probes send small real requests through static exits, consuming free
+	// allowance, and only verified exits are preferred for anonymous traffic.
+	// Off by default.
+	AnonymousActivePool bool `json:"anonymous_active_pool"`
 	// StreamEmptyRetryMax bounds how many empty streams (200 + text/event-stream
 	// followed by EOF before the first data event) one request absorbs before
 	// giving up. Zero means the default of one retry; a negative value means no
@@ -688,7 +691,7 @@ func (cfg Config) validateLogFilePath(configPath string) error {
 	if err != nil {
 		return errors.New("configuration path could not be resolved")
 	}
-	protected := []string{base, base + ".bak", base + ".rotation.json", base + ".models.catalog.json", base + ".models.dev.json"}
+	protected := []string{base, base + ".bak", base + ".rotation.json", base + ".models.catalog.json", base + ".models.dev.json", base + ".exits.json"}
 	fingerprint := Fingerprint(cfg.Upstream.Zen)
 	protected = append(protected, base+"."+fingerprint+".availability.json", base+"."+fingerprint[:10]+".availability.json")
 	if cfg.ProxyFile != "" {

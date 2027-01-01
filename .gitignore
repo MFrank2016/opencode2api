@@ -20,6 +20,8 @@ test/
 
 *.rotation.json
 .rotation-*.tmp
+*.exits.json
+.exits-*.tmp
 
 # Local credentials, deployment backups, and verification artifacts
 .local/

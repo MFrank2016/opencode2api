@@ -99,9 +99,9 @@ func TestAnonymousLoopShortCircuitsOnNonRetryable4xx(t *testing.T) {
 }
 
 // Rate limits, authentication failures, and server errors are proxy-dependent:
-// another exit IP can succeed, so the loop must still try every proxy. The
-// 429 here carries no free-tier allowance marker, so it stays a per-exit rate
-// limit: only the shared-allowance answer below ends the walk.
+// another exit IP can succeed, so the loop must still rotate within its capped
+// budget. The 429 here carries no free-tier allowance marker, so it stays a
+// per-exit rate limit: only the shared-allowance answer below ends the walk.
 func TestAnonymousLoopRotatesOnRetryableStatuses(t *testing.T) {
 	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusForbidden} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
@@ -109,10 +109,31 @@ func TestAnonymousLoopRotatesOnRetryableStatuses(t *testing.T) {
 			if got != status {
 				t.Fatalf("status = %d, want %d", got, status)
 			}
-			if attempts < 6 {
-				t.Fatalf("attempts = %d, want >= 6 (retryable status must rotate across proxies)", attempts)
+			if attempts != defaultMaxAnonymousExits {
+				t.Fatalf("attempts = %d, want %d (default exit budget)", attempts, defaultMaxAnonymousExits)
 			}
 		})
+	}
+}
+
+// An explicit max_anonymous_exits still raises the per-request exit budget.
+func TestAnonymousLoopHonorsConfiguredExitBudget(t *testing.T) {
+	g := newAnonymousLoopGateway(6, http.StatusTooManyRequests)
+	g.cfg.Performance.MaxAnonymousExits = 5
+	ctx := WithDiagnosticRequest(context.Background())
+	route := models.Route{ID: "test-free", Tier: config.TierZen, Protocol: wire.Chat, Anonymous: true}
+	bodies := map[config.Tier][]byte{
+		config.TierZen: []byte(`{"model":"test-free","messages":[{"role":"user","content":"hi"}]}`),
+	}
+	resp, err, attempts := g.doAnonymousUpstream(ctx, route, bodies, rotatingIDs(), 0)
+	if err != nil {
+		t.Fatalf("doAnonymousUpstream returned error: %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %v, want 429", resp)
+	}
+	if attempts != 5 {
+		t.Fatalf("attempts = %d, want 5 (explicit budget)", attempts)
 	}
 }
 

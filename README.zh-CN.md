@@ -191,7 +191,8 @@ OAuth 另有规则：请求选择 OAuth 路由后，只使用该 Tier 已确认�
 | `performance.first_event_timeout_seconds` | `0` | 可选的首事件等待上限；零关闭。 |
 | `performance.connect_timeout_seconds` | `5` | 建立连接超时。 |
 | `performance.failure_cooldown_seconds` | `15` | 失败后的基础冷却时间。 |
-| `performance.max_anonymous_exits` | 有效值 `8` | 单次匿名请求的不同静态出口上限；零使用内置值。 |
+| `performance.max_anonymous_exits` | 有效值 `3` | 单次匿名请求的不同静态出口上限；零使用内置值。 |
+| `performance.anonymous_active_pool` | `false` | 可选的活跃出口池：后台真实探测会消耗免费额度，只优先使用已验证出口；仍共享单次请求出口预算。 |
 | `performance.free_tier_block_seconds` | 有效值 `900` | 免费通道出口封锁冷却时间；零使用内置值。 |
 | `performance.max_idle_conns` | `2048` | 每个 transport 的空闲连接上限。 |
 | `performance.max_idle_conns_per_host` | `256` | 每个 host/transport 的空闲连接上限。 |
@@ -200,7 +201,7 @@ OAuth 另有规则：请求选择 OAuth 路由后，只使用该 Tier 已确认�
 
 流式续传默认关闭，也不是上游原生断点恢复：它把已送出的部分回答和续写指令放入新的匿名请求。下游响应 ID 与公开模型别名保持不变，仅裁剪短小的精确文本重叠，无法保证措辞一致或完全去重。Token 用量按各段实际报告累加，含重复输入的 Prompt。Key 通道、跨协议、非流式、诊断、多 choice 和非文本流不续传；续传段的工具调用仍原样送出，且禁止进一步续传。每一段仍校验完整 SSE 帧并使用通用错误信息，避免泄露上游错误中的秘密。
 
-`proxies` 支持 `direct`（双栈）、`direct4`（仅 IPv4）、`direct6`（仅 IPv6）、HTTP、HTTPS、SOCKS5、SOCKS5H URL。双栈沿用 Go 的地址选择与 Happy Eyeballs，不代表 IPv4/IPv6 轮流发送；单栈直连不会回退另一地址族。`proxyfile` 从配置目录相对路径读取，每个非空行一个路由，合并后去重；最终为空时仍使用双栈 `direct`。行首或空白后的 `#`、`;`、`//` 表示注释。代理 URL 中的账号密码属于敏感信息。
+`proxies` 支持 `direct`（双栈）、`direct4`（仅 IPv4）、`direct6`（仅 IPv6）、HTTP、HTTPS、SOCKS5、SOCKS5H URL。双栈沿用 Go 的地址选择与 Happy Eyeballs，不代表 IPv4/IPv6 轮流发送；单栈直连不会回退另一地址族。`proxyfile` 从配置目录相对路径读取，每个非空行一个路由，合并后去重；配置了 `proxyfile` 但解析结果为空且没有显式 `proxies` 时校验失败。行首或空白后的 `#`、`;`、`//` 表示注释。代理 URL 中的账号密码属于敏感信息。
 
 供应商负责轮换出口时，可写成 `pool+https://proxy.example:8443` 或 `https://proxy.example:8443#pool`。每次尝试新建连接，不复用 keep-alive/HTTP/2，也不采用静态节点的冷却和健康淘汰。实际出口轮换由供应商提供。静态代理保留连接复用、健康跟踪与 Key 绑定；`proxy_bindings` 可按 Key 指纹绑定已配置代理。
 
@@ -284,6 +285,7 @@ API Key 页面支持创建、命名、启用、停用、删除。自动 Key 使�
 | 配置及上一版本 | `config.json`、`config.json.bak`。 |
 | 模型及元数据缓存 | `config.json.models.catalog.json`、`config.json.models.dev.json`。 |
 | 可用性及轮转 | `config.json.<upstream-fingerprint>.availability.json`、`config.json.rotation.json`。 |
+| 匿名出口冷却 | `config.json.exits.json`；只存出口标识哈希与到期时间，不含代理 URL 或凭据。 |
 | Session、用量、近期请求/尝试、日志环形缓冲、最近 Playground 结果 | 内存，进程重启清空。 |
 | 结构化日志 | stdout JSON；可用 `logging.file_path` 同步写入磁盘，并保留一份 `.1` 备份。 |
 

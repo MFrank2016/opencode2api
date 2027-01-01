@@ -55,6 +55,7 @@ type ApplyResult struct {
 // free-model availability checks and the listeners bound at startup.
 type RuntimeController struct {
 	rotation           *rotation.Manager
+	exitStates         *exitStateStore
 	configPath         string
 	root               context.Context
 	logger             *slog.Logger
@@ -137,6 +138,11 @@ func RuntimeManager(root context.Context, configPath string, cfg config.Config, 
 		return nil, err
 	}
 	manager.rotation = rotationManager
+	exitStatePath := ""
+	if configPath != "" {
+		exitStatePath = configPath + exitStateFileSuffix
+	}
+	manager.exitStates = newExitStateStore(exitStatePath, logger)
 	runtime, err := manager.build(cfg)
 	if err != nil {
 		return nil, err
@@ -210,6 +216,7 @@ func (m *RuntimeController) build(cfg config.Config) (*gatewayRuntime, error) {
 		discardWARP()
 		return nil, err
 	}
+	gateway.attachExitState(m.exitStates)
 	gateway.rotation = m.rotation
 	gateway.onGoOAuthUnauthorized = func(ctx context.Context, credential oauth.Credential) {
 		m.invalidateOAuth(ctx, credential)
@@ -311,6 +318,7 @@ func (m *RuntimeController) start(runtime *gatewayRuntime) {
 	runtime.cancel = cancel
 	runtime.gateway.StartProxyHealthChecks(runtimeCtx)
 	runtime.gateway.StartModelRefresh(runtimeCtx)
+	runtime.gateway.StartAnonymousPoolMaintenance(runtimeCtx)
 }
 
 // Handler returns the API handler, wrapped in the telemetry middleware. Each
@@ -389,7 +397,6 @@ func (m *RuntimeController) Update(change func(*config.Config) error) (ApplyResu
 // validated and, when required, saved. The new runtime inherits the current
 // catalog state and is started before it is swapped in.
 func (m *RuntimeController) applyLocked(candidate config.Config, persist bool) (ApplyResult, error) {
-
 	current := m.current.Load()
 	hadPlaintextPassword := candidate.WebUI.Password != ""
 	if hadPlaintextPassword {

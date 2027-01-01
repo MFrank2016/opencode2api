@@ -438,9 +438,15 @@ func (g *Gateway) doUpstreamTiers(ctx context.Context, route models.Route, bodie
 
 // defaultMaxAnonymousExits caps how many static proxies one request walks when
 // performance.max_anonymous_exits is zero. Without a cap, a request that every
-// exit rejects (403/429) scans the whole proxy list, up to two lanes per exit,
-// and can spend minutes before failing over.
-const defaultMaxAnonymousExits = 8
+// exit rejects (403/429) scans the whole proxy list and can spend minutes
+// before failing over.
+const defaultMaxAnonymousExits = 3
+
+// maxAnonymousFreeLimitRotations caps how many exhausted-allowance 429s one
+// request absorbs when free_limit_rotation is enabled. It is independent of
+// performance.max_anonymous_exits so an old high exit budget cannot amplify a
+// shared free-tier limit into a long retry walk.
+const maxAnonymousFreeLimitRotations = 3
 
 // maxAnonymousExits returns the configured cap, or the built-in default when
 // the operator left the setting unset.
@@ -526,6 +532,7 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 	if g.anonymous.HasPool() && g.cfg.Retry.MaxAttempts > limit {
 		limit = g.cfg.Retry.MaxAttempts
 	}
+	useActive := g.activePoolEnabled()
 	// A relay-pinned diagnostic sends exactly one attempt through the chosen
 	// exit, so the answer describes that relay alone. An unresolvable relay is
 	// an error rather than a silent fallback, because a typo would otherwise
@@ -537,9 +544,20 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 		}
 		cursor = g.anonymous.CursorForProxy(proxy)
 		limit = 1
+		useActive = false
 	}
 	proxies := 0
 	attempts := 0
+	freeLimitRotations := 0
+	tried := make(map[*anonymousNode]bool)
+	var currentRelease func()
+	releaseCurrent := func() {
+		if currentRelease != nil {
+			currentRelease()
+			currentRelease = nil
+		}
+	}
+	defer releaseCurrent()
 	// emptyStreams counts upstreams that accepted the request and then ended
 	// the SSE stream before the first event. They are retried on another exit
 	// up to stream_empty_retry_max times.
@@ -551,6 +569,7 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 	isTitle := isTitleGenerationBody(rawBody)
 	if isTitle {
 		limit = 1
+		useActive = false
 	}
 	// The anonymous free tier only serves agent-shaped streaming requests
 	// carrying the required tool definitions (anything else is rejected with 403
@@ -568,6 +587,7 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 		g.applyToolCallFilter(toolRenames[i])
 	}
 	for proxies < limit {
+		releaseCurrent()
 		if ctx.Err() != nil {
 			// The request-level budget is already gone. Stop scanning instead
 			// of firing attempts that cannot succeed and then recording them
@@ -577,7 +597,26 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 			}
 			break
 		}
-		node := cursor.Next()
+		var node *anonymousNode
+		if useActive {
+			node, currentRelease = g.anonymous.acquireActive(time.Now(), tried)
+			if node != nil {
+				tried[node] = true
+			}
+		}
+		if node == nil {
+			node = cursor.Next()
+			if node != nil && tried[node] && !node.proxy.pool {
+				// A static node that already failed this request must not be
+				// picked again through the fallback cursor. A #pool node may
+				// be redrawn (it opens a fresh exit per connection) and stays
+				// bounded by the shared attempt budget.
+				continue
+			}
+			if node != nil {
+				tried[node] = true
+			}
+		}
 		if node == nil {
 			// Nothing usable is left. If that is because every exit is under
 			// the free tier's block, report the block rather than the generic
@@ -638,6 +677,14 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 			if err == nil && resp.StatusCode/100 == 2 {
 				g.observeAnonymousResult(ctx, node, resp, nil)
 				rememberAnonymousStream(ctx, node, resp.Body)
+				if currentRelease != nil {
+					if resp.Body != nil {
+						resp.Body = &releaseBody{ReadCloser: resp.Body, release: currentRelease}
+						currentRelease = nil
+					} else {
+						releaseCurrent()
+					}
+				}
 				g.logger.Debug("anonymous upstream accepted request", "component", "upstream", "event", "anonymous_attempt_succeeded", "request_id", ids.Request, "attempt", attempts, "tier", config.TierZen, "upstream", config.RedactURL(baseURL), "key_id", "anonymous", "channel", "anonymous", "anonymous", true, "proxy", config.RedactURL(node.proxy.name), "status", resp.StatusCode, "duration_ms", duration.Milliseconds())
 				return resp, nil, attempts
 			}
@@ -655,8 +702,11 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 				if g.cfg.Performance.FreeLimitRotation {
 					g.anonymous.MarkFreeLimit(node, resp)
 					g.anonymous.NoteNeutral()
-					rotatedFreeLimit = true
+					freeLimitRotations++
 					g.logger.Warn("free tier allowance exhausted on this exit; rotating", "component", "upstream", "event", "free_usage_limit_rotate", "request_id", ids.Request, "attempt", attempts, "tier", config.TierZen, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"), "proxy", config.RedactURL(node.proxy.name))
+					if freeLimitRotations < maxAnonymousFreeLimitRotations {
+						rotatedFreeLimit = true
+					}
 				} else {
 					g.logger.Warn("free tier allowance exhausted; not walking the remaining exits", "component", "upstream", "event", "free_usage_limit", "request_id", ids.Request, "attempt", attempts, "tier", config.TierZen, "status", resp.StatusCode, "retry_after", resp.Header.Get("Retry-After"), "proxy", config.RedactURL(node.proxy.name))
 				}
@@ -673,10 +723,19 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 			lastResponse = resp
 			lastErr = asProxyUnavailable(node.proxy, err)
 			if err != nil {
+				if isProxyAuthFailure(err) {
+					node.proxy.authFailed.Store(true)
+					g.anonymous.dropActive(node)
+				}
 				g.logger.Debug("anonymous transport attempt failed", "component", "upstream", "event", "anonymous_attempt_transport_failed", "request_id", ids.Request, "attempt", attempts, "tier", config.TierZen, "upstream", config.RedactURL(baseURL), "key_id", "anonymous", "channel", "anonymous", "anonymous", true, "proxy", config.RedactURL(node.proxy.name), "duration_ms", duration.Milliseconds(), "error", err)
 				if isProxyFailure(err) {
 					break
 				}
+			} else if resp.StatusCode == http.StatusProxyAuthRequired {
+				node.proxy.authFailed.Store(true)
+				g.anonymous.dropActive(node)
+				lastErr = asProxyUnavailable(node.proxy, err)
+				break
 			} else if peekNetworkAbuseBlock(resp) {
 				// The free tier flagged this egress IP. The other lane leaves
 				// from the same IP and would answer the same way, so cool the
@@ -684,6 +743,7 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 				// that only lengthen the penalty. The body is restored, so the
 				// caller still forwards the upstream error.
 				node.proxy.markBlocked(time.Now().Add(g.freeTierBlockTTL()))
+				g.anonymous.dropActive(node)
 				lastErr = errFreeTierIPBlocked
 				blocked = true
 				g.logger.Warn("free tier blocked the egress IP; cooling the exit", "component", "upstream", "event", "free_tier_ip_blocked", "request_id", ids.Request, "attempt", attempts, "tier", config.TierZen, "upstream", config.RedactURL(baseURL), "proxy", config.RedactURL(node.proxy.name), "block_for", g.freeTierBlockTTL().String())
@@ -713,8 +773,12 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 		}
 		if rotatedFreeLimit {
 			// The exhausted exit has been cooled and the cursor skips it now.
-			// Try the next exit; when none is left the loop ends naturally and
+			// Prefer a rotating #pool on the retry: it draws a fresh exit IP
+			// instead of walking the remaining static exits that share the
+			// same allowance. When none is usable the cursor falls back to the
+			// next static exit; when none is left the loop ends naturally and
 			// the last 429 (with Retry-After) is forwarded to the client.
+			cursor.PreferPool()
 			continue
 		}
 		if halted || quotaExhausted {
@@ -765,9 +829,6 @@ func (g *Gateway) doAnonymousProxyUpstream(ctx context.Context, route models.Rou
 		}
 		if quotaExhausted {
 			return lastResponse, errFreeUsageLimit, attempts
-		}
-		if blocked {
-			return lastResponse, errDeterministicClientRejection, attempts
 		}
 		if blocked {
 			return lastResponse, errFreeTierIPBlocked, attempts
